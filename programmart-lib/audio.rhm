@@ -26,13 +26,15 @@
 
 import:
   programmart open
-  lib("tonart4/main.rhm") open        // rs_render, tone, ...
+  tonart4/main open        // rs_render, tone, ...
   meta:
     lib("racket/base.rkt") as mrkt
+    lib("programmart/private/chuck-emit.rkt") as cm   // shared tone+midi chuck emit
 
 export:
   program_performer nav_audios
   program_chuck nav_audios_chuck
+  music_chuck music_chuck_midi music_midi_events note_dumper
 
 meta:
   // read nested: tones live inside `music` embeddings (see facade's
@@ -54,6 +56,11 @@ meta:
       .sort(fun (a, b): index_less(expr_index(a), expr_index(b)))
   fun image_path(e):
     match e | 'image $p': to_string(p.unwrap()) | ~else: ""
+  // a section performs its images as a slide DECK only when it explicitly says
+  // `slideshow`; otherwise performance SKIPS the pictures (they still appear in
+  // the printed program)
+  fun wants_slideshow(ctxt, secs):
+    context_ref_all(ctxt, #'slideshow).filter(~keep: fun (e): section_of(e, secs)).length() > 0
 
 meta:
   // ChucK source for a set of tones.  Each tone becomes a `spork`ed shred that
@@ -145,10 +152,12 @@ meta:
                     let [sp, ...] = specs
                     ['PairList("music", fun (): rs_render([$sp, ...]), $(lit(maxend * spu)))']))
         | []
-      // the section's slides (if any) -> one `slide` event with their paths
+      // the section's images -> one `slide` event with their paths, but ONLY
+      // when the section opted in with `slideshow`; otherwise performance skips
+      // them (they still show in the printed program)
       def imgs = images_in(ctxt, secs)
       def slide_evs:
-        if imgs.length() > 0
+        if imgs.length() > 0 && wants_slideshow(ctxt, secs)
         | (block:
              def paths = for List (im in imgs): str(image_path(im))
              let [p, ...] = paths
@@ -205,8 +214,22 @@ meta:
           | acc.map(fun (g): if to_string(g[0]) == ks | [g[0], g[1] ++ e[1]] | g)
           | acc ++ [e]
       def music_chunks = for List (g in merged): [g[0], music_event(g[1])]
+      // MIDI (e.g. an organ section via `note_to_midi`) never produced `#'tone`,
+      // so it was silently dropped from the timeline; gather it as its own
+      // ChucK-MIDI event, matching the editor's `music_chuck` (tones AND midi)
+      fun midi_event(midis, fulls):
+        def forms = midis ++ fulls
+        fun lit(v): Syntax.make(v, head_id_of(forms[0]))
+        def maxend = for values(m = 0) (t in forms):
+          def e = expr_end(t)
+          if e && e > m | e | m
+        def src = cm.#{chuck-source}(mrkt.#{list}(), midi_vectors(midis, fulls, ctxt))
+        ['PairList("midi", $(str(src)), $(lit(maxend * spu)))']
+      def sec_midis = context_ref_all_nested(ctxt, #'midi).filter(~keep: fun (e): section_of(e, secs))
+      def sec_fulls = context_ref_all_nested(ctxt, #'full_midi).filter(~keep: fun (e): section_of(e, secs))
+      def midi_chunks = if sec_midis.length() + sec_fulls.length() > 0 | [[[big], midi_event(sec_midis, sec_fulls)]] | []
       def slide_chunks = if slide_evs.length() > 0 | [[[big], slide_evs]] | []
-      def all_chunks = script_chunks ++ slide_chunks ++ music_chunks
+      def all_chunks = script_chunks ++ slide_chunks ++ music_chunks ++ midi_chunks
       def tagged = for List (i in 0 .. all_chunks.length()):
         [all_chunks[i][0], i, all_chunks[i][1]]
       def sorted = tagged.sort(fun (a, b):
@@ -215,7 +238,18 @@ meta:
                                  | lex_less(b[0], a[0]): #false
                                  | ~else: a[1] < b[1])
       def body_evs = for values(a = []) (t in sorted): a ++ t[2]
-      acc ++ [mark] ++ body_evs
+      // a section with a `midimap` (its interpreted stops carry an `input`
+      // coordinate) gets a `midimap` item right after the mark: performing it
+      // pops the stop console and holds until the window is closed, like a slide
+      def mm_stops:
+        context_ref_all_nested(ctxt, #'stop)
+          .filter(~keep: fun (e): section_of(e, secs) && (context_ref(get_ctxt(e), #'input) && #true))
+      // the section key the console filters on -- the section coordinates joined
+      // as `midimap_console` tags each button's section, so only THIS section's
+      // registrations show when its item is performed
+      def sec_key = join(secs.map(fun (s): to_string(s)), " / ")
+      def midimap_evs = if mm_stops.length() > 0 | ['PairList("midimap", $(str(sec_key)))'] | []
+      acc ++ [mark] ++ midimap_evs ++ body_evs
     let [ev, ...] = events
     'PairList($ev, ...)'
 
@@ -227,6 +261,111 @@ meta:
   fun nav_selector(e):
     def cs = get_ctxt(e).filter(~keep: fun (c): to_string(head_of(c)) != "art_id")
     join(cs.map(nav_coord_text), ", ")
+
+// The music-level ChucK realizers.  Run `note_to_tone` and/or `note_to_midi`
+// first (e.g. via the editor's post box, or a program's rewriters); these read
+// whatever `tone`/`midi` events are in scope and emit one ChucK program.
+//   - tones  -> SawOsc => dac (direct audio; `volume n` scales gain)
+//   - midis  -> MidiOut to IAC Bus 1 (`channel` picks the MIDI channel -- the
+//               seam organ registrations drive; `volume n` scales velocity)
+// `music_chuck` emits both, so a score can play synth and MIDI at once;
+// `music_chuck_midi` is the MIDI-only subset.  Both return a ChucK source
+// string, at 120 bpm (0.5s per interval quarter) unless a `tempo bpm` form is in
+// scope (the first one found wins; it scales the whole piece).
+meta:
+  def SPU = 0.5      // default seconds per interval unit (a quarter at 120 bpm)
+  // seconds per quarter for this context: 60 / the `tempo` in scope, else SPU
+  fun spu_of(ctxt):
+    def ts = context_ref_all_nested(ctxt, #'tempo)
+    if ts.length() > 0
+    | 60.0 / args_of(ts[0])[0].unwrap()
+    | SPU
+  fun chuck_tone_events(ctxt):
+    def spu = spu_of(ctxt)
+    def tones = context_ref_all_nested(ctxt, #'tone)
+    mrkt.#{list}(& (for List (t in tones):
+                      def freq = args_of(t)[0].unwrap()
+                      def start = expr_start(t)
+                      def end = expr_end(t)
+                      def vs = context_ref_surrounding(ctxt, get_ctxt(t), #'volume)
+                      def vol = if vs.length() > 0 | args_of(vs[0])[0].unwrap() | 1
+                      mrkt.#{vector}(freq * 1.0, (start * spu) * 1.0,
+                                     ((end - start) * spu) * 1.0, vol * 0.1)))
+  // build ChucK MIDI event vectors #(num start-sec dur-sec chan velocity) from
+  // already-gathered `#'midi` / `#'full_midi` forms, so a caller can pass a
+  // per-section subset; `ctxt` supplies surrounding channel/volume coordinates
+  // channel / volume are often set OUTSIDE the `music` embedding (an organ's
+  // `manual_to_channel` sets `channel N` up at the manual, which then nests),
+  // so those forms are nested; look them up over the nested set -- plain
+  // `context_ref_surrounding` only sees top-level forms, which is why an organ
+  // nested in a section played everything on channel 1
+  fun midi_vectors(midis, fulls, ctxt):
+    def spu = spu_of(ctxt)
+    def chan_forms = context_ref_all_nested(ctxt, #'channel)
+    def vol_forms = context_ref_all_nested(ctxt, #'volume)
+    def from_midi:
+      for List (m in midis):
+        def num = args_of(m)[0].unwrap()
+        def start = expr_start(m)
+        def end = expr_end(m)
+        def chs = context_ref_surrounding(chan_forms, get_ctxt(m), #'channel)
+        def chan = if chs.length() > 0 | args_of(chs[0])[0].unwrap() | 1
+        def vs = context_ref_surrounding(vol_forms, get_ctxt(m), #'volume)
+        def raw = if vs.length() > 0 | math.min(127, args_of(vs[0])[0].unwrap() * 12) | 100
+        def vc = context_ref(get_ctxt(m), #'voice)
+        def vname = if vc | to_string(args_of(vc)[0].unwrap()) | "#f"
+        mrkt.#{vector}(num, (start * spu) * 1.0, ((end - start) * spu) * 1.0,
+                       chan, mrkt.#{inexact->exact}(math.round(raw)), vname)
+    // full_midi carries num/velocity/channel explicitly (organ registrations,
+    // control messages) -- no surrounding coordinates needed
+    def from_full:
+      for List (m in fulls):
+        def a = args_of(m)
+        def inst = expr_instant(m)
+        def end = expr_end(m)
+        def vc = context_ref(get_ctxt(m), #'voice)
+        def vname = if vc | to_string(args_of(vc)[0].unwrap()) | "#f"
+        cond
+        // instant, no interval: note-ON only.  dur #false is the sentinel the
+        // ChucK emitter reads as "send note-on and leave it standing" (an organ
+        // stop that latches on and only releases on a note-off we never send).
+        | inst && ! end:
+            mrkt.#{vector}(a[0].unwrap(), (inst * spu) * 1.0, #false,
+                           a[2].unwrap(), a[1].unwrap(), vname)
+        | ~else:
+            def start = expr_start(m)
+            mrkt.#{vector}(a[0].unwrap(), (start * spu) * 1.0, ((end - start) * spu) * 1.0,
+                           a[2].unwrap(), a[1].unwrap(), vname)
+    mrkt.#{list}(& (from_midi ++ from_full))
+  fun chuck_midi_events(ctxt):
+    midi_vectors(context_ref_all_nested(ctxt, #'midi),
+                 context_ref_all_nested(ctxt, #'full_midi), ctxt)
+
+// note_dumper: after any generative rewriters have run, print every `note` in
+// scope as one `start end letter accidental octave` line (rationals like 1/2 are
+// fine).  The score editor's read-only VIEWER track realizes source through this
+// and lays the notes back out on a staff.
+define_realizer note_dumper:
+  fun (ctxt):
+    def notes = context_ref_all_nested(ctxt, #'note)
+    def lines:
+      for List (n in notes):
+        def a = args_of(n)
+        to_string(expr_start(n)) +& " " +& to_string(expr_end(n)) +& " "
+          +& to_string(a[0].unwrap()) +& " " +& to_string(a[1].unwrap()) +& " " +& to_string(a[2].unwrap())
+    for values(acc = "") (l in lines): if acc == "" | l | acc +& "\n" +& l
+
+define_realizer music_chuck:
+  fun (ctxt): cm.#{chuck-source}(chuck_tone_events(ctxt), chuck_midi_events(ctxt))
+
+define_realizer music_chuck_midi:
+  fun (ctxt): cm.#{chuck-source}(mrkt.#{list}(), chuck_midi_events(ctxt))
+
+// the raw MIDI event vectors [num, onset_sec, dur_sec (or #false=instant), chan,
+// vel, voice] -- for baking a Standard MIDI File played by a real sequencer
+// (sample-accurate, won't drift) instead of streaming live from ChucK's clock
+define_realizer music_midi_events:
+  fun (ctxt): cm.#{midi-events->string}(chuck_midi_events(ctxt))
 
 define_realizer program_performer:
   fun (ctxt): performer_timeline(ctxt)

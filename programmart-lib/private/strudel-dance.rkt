@@ -17,7 +17,8 @@
          (only-in (lib "danceart/private/dance-draw.rkt") make-dancer))
 
 (provide POSE-SIZE render-section-strip! render-dance-png!
-         num->js pose-tag dance-call-js hydra-header file-hash)
+         num->js pose-tag dance-call-js hydra-header file-hash
+         strudel-public-img-dir publish-strip!)
 
 ;; a short content hash of a file, for cache-busting the emitted image URL: the
 ;; browser caches by URL, so a changed strip needs a changed `?v=` or a reload
@@ -26,6 +27,35 @@
   (if (file-exists? path)
       (number->string (bitwise-and (equal-hash-code (file->bytes path)) #xffffffff) 16)
       "0"))
+
+;; --- publishing strips to strudel's static root --------------------------
+;; Strudel's dev server serves website/public/, so a PNG at
+;; website/public/img/foo.png is reachable from a running pattern as
+;; `/img/foo.png`.  The realizer writes strips into the composition's
+;; `strudel-figures/` and emits them by that `/img/` URL; `publish-strip!`
+;; copies a rendered strip into public/img/ so the URL actually resolves --
+;; no manual copy (the old symptom: a 404 and a broken-image dance).  The
+;; destination is $STRUDEL_PUBLIC_IMG if set, else ~/git/strudel/website/
+;; public/img (the install the old realizer assumed).
+(define (strudel-public-img-dir)
+  (define env (getenv "STRUDEL_PUBLIC_IMG"))
+  (if (and env (not (string=? env "")))
+      (string->path env)
+      (expand-user-path (build-path "~" "git" "strudel" "website" "public" "img"))))
+
+;; copy `disk-path` into the strudel static img dir under its own basename
+;; (overwriting), so the emitted `/img/<basename>` URL resolves.  Returns the
+;; destination path on success, or #f (a missing source or an unwritable dir
+;; never breaks the realize -- the strip just 404s as before).
+(define (publish-strip! disk-path)
+  (with-handlers ([(lambda (_) #t) (lambda (_) #f)])
+    (and (file-exists? disk-path)
+         (let ([dir (strudel-public-img-dir)])
+           (make-directory* dir)
+           (let-values ([(_base name _dir?) (split-path disk-path)])
+             (define dest (build-path dir name))
+             (copy-file disk-path dest #t)
+             dest)))))
 
 ;; --- pose / strip images -------------------------------------------------
 (define POSE-SIZE 280)

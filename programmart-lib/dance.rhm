@@ -10,14 +10,14 @@
 // the staves in the engraved program, exactly as the old concert did.
 //
 //   import:
-//     lib("programmart/dance.rhm") open
+//     programmart/dance open
 //   ... a program that contains `at [...]: arm_diagram L R` poses ...
 //   arm_diagram_to_image     // run before realizing to Scribble / a pict
 // =====================================================================
 
 import:
   danceart open                       // arm_diagram, facing, render_dancer (meta)
-  lib("tonart4/lilypond.rhm") open    // the `image` object the renderer reads
+  tonart4/lilypond open    // the `image` object the renderer reads
   meta:
     lib("racket/base.rkt") as mrkt
 

@@ -22,7 +22,7 @@ import:
 
 export:
   section
-  art_title text hymn_number bg program_title piece
+  art_title text hymn_number bg program_title piece slideshow
   program_html program_text
   art_program pick_program rewrite_in_program
   meta:
@@ -40,8 +40,26 @@ define_coordinate section:
       cond
       | l && r:
           block:
-            let [a, ...] = args_of(l) ++ args_of(r)
-            'section $a ...'
+            def la = args_of(l)
+            def ra = args_of(r)
+            def ls = la.map(fun (a): a.unwrap())
+            def rs = ra.map(fun (a): a.unwrap())
+            // when one path is a PREFIX of the other it is the same section seen
+            // twice (e.g. a note whose section is re-merged from the `music`
+            // embedding that also carries it) -- keep the longer, don't append a
+            // path onto itself (that reads as a bogus nested section and makes
+            // `within` / `section_of` miss it).  Genuinely different paths still
+            // append, which is how real section NESTING forms its id-path.
+            fun prefix_of(short, long):
+              (short.length() <= long.length())
+                && (for values(ok = #true) (x in short, y in long): ok && (x == y))
+            cond
+            | prefix_of(ls, rs): r
+            | prefix_of(rs, ls): l
+            | ~else:
+                block:
+                  let [a, ...] = la ++ ra
+                  'section $a ...'
       | ~else: (r || l)
   within:
     fun (l, r, _l, _r, _c):
@@ -69,6 +87,10 @@ define_object hymn_number    // hymn_number 3
 define_object bg             // bg "goldenrod"
 define_object program_title  // program_title "PL Songbook"
 define_object piece          // piece some-id
+define_object slideshow      // slideshow  -- opt a section's images INTO a
+                             // performance slide deck (images are otherwise
+                             // shown only in the printed program, skipped when
+                             // performing)
 
 // (A hymnal -- mapping hymn numbers to titles and tunes -- belongs to a
 // data source outside this library, so `hymn_number_to_title` /

@@ -6,8 +6,8 @@
 
 import:
   programmart open
-  lib("tonart4/main.rhm") open
-  lib("programmart/scribble.rhm") open
+  tonart4/main open
+  programmart/scribble open
 
 define_art order_of_service:
   program_title "Sunday Service"

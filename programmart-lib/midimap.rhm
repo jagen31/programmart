@@ -1,0 +1,432 @@
+#lang rhombus/and_meta
+
+// =====================================================================
+// programmart -- a MIDI map for the Strudel realizer.
+//
+// A `midimap` binds controller buttons (an `input CHAN PROGRAM`) to output.
+// A button here sends a MIDI PROGRAM CHANGE (channel, program-number):
+//   organ_map
+//   midimap:
+//     at [input 1 0]: grand_choeur           // program 0 -> a registration ...
+//     at [input 1 1]: under_the_sea          // program 1
+//   rewrite_in_midimap: registration_to_midi 8   // ... rewritten to full_midi
+//
+// `midi_router` realizes the map to STRUDEL-NATIVE JavaScript: it uses
+// Strudel's own `enableWebMidi()` / `WebMidi` (both globals in the REPL) to
+// attach a listener, so a Program Change on (channel, program) sends that
+// entry's MIDI messages out.  It matches Strudel's own event fields
+// (`e.message.command` == 12, `e.message.channel`, `e.dataBytes[0]`).
+//
+// The router block is emitted by `program_strudeler` too (see strudel.rhm):
+// drop a `midimap` in a program and its router lands in the generated file.
+//
+// Optional port pinning (else first input(s) / first output):
+//   in_port "Launchpad"     // listen only to this input device
+//   out_port "IAC Driver Bus 1"   // send to this output device
+// =====================================================================
+
+import:
+  facade open
+  tonart4/main open        // full_midi, embed_items, rewrite_in
+  pict as pf                           // Rhombus pict: values render in the REPL/preview
+  draw                                 // draw.Font, for readable text sizes
+  meta:
+    lib("racket/base.rkt") as rkt
+    lib("racket/string.rkt") as rstr
+    lib("racket/file.rkt") as mfile
+    lib("file/convertible.rkt") as mfc
+    pict as mpf                        // meta-phase pict (for the scribbler embed)
+    draw as mdraw                      // meta-phase draw.Font
+export:
+  midimap input rewrite_in_midimap midi_router midimap_console
+  in_port out_port
+  draw_midimap mm_grid mm_grid_sections
+  meta:
+    midimap_router_js         // standalone whole-program router
+    midimap_present
+    // used by program_strudeler for per-section routing:
+    midimap_listener_js midimap_routes_object midimap_fms
+    // used by program_scribbler to embed the map as an image:
+    mm_input_key mm_box_tree mm_grid_m mm_rasterize mm_distinct
+
+// midimap: a block of input->output mappings
+define_embedding midimap:
+  fun (expr): rewrite(body_of(expr))
+
+// input: a controller button (channel + program-change number)
+define_coordinate input:
+  merge:  fun (l, r, _l, _r, _c): (r || l)
+  within: fun (l, r, _l, _r, _c): #true
+
+// optional device pinning
+define_object in_port     // in_port "device name"
+define_object out_port    // out_port "device name"
+
+// run rewriters inside a midimap (e.g. registration_to_midi), rebuilding it.
+// The items inside a PLACED midimap inherit the midimap's own placement (its
+// `section` / `index`, not the per-item `input`) while the body rewriters run,
+// so a rewriter can tell WHICH section's midimap it is working in -- e.g.
+// `interpret_registration` resolving each section's registrations against the
+// organ dropped in that section, instead of whichever organ happened to be
+// dropped first.  (The rebuilt midimap already carries this placement; merging
+// it onto the inner items just makes it visible mid-rewrite.)
+define_mapping_rewriter rewrite_in_midimap over midimap:
+  fun (stx, m):
+    def place = remove_from_ctxt(get_ctxt(m), #'art_id)
+    def items:
+      embed_items(m).map(fun (e):
+                           set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
+    def [it, ...] = rewrite_in(items, body_of(stx))
+    [set_ctxt('midimap: $it ; ...', get_ctxt(m))]
+
+meta:
+  // single-quoted: Strudel reads DOUBLE-quoted strings as mini-notation, so
+  // every JS string the router emits must be single-quoted to stay a string
+  fun jstr(s): "'" +& s +& "'"
+
+  // does this context hold a rewritten midimap? (full_midi under an `input`)
+  fun midimap_present(ctxt):
+    context_ref_all_nested(ctxt, #'full_midi)
+      .filter(~keep: fun (m): context_ref(get_ctxt(m), #'input))
+      .length() > 0
+
+  // every input-bearing full_midi in a context (a midimap's messages)
+  fun midimap_fms(ctxt):
+    context_ref_all_nested(ctxt, #'full_midi)
+      .filter(~keep: fun (m): context_ref(get_ctxt(m), #'input))
+
+  // the `"chan:note": [[status,d1,d2], ...]` route lines from a GIVEN list of
+  // full_midi exprs (already section-filtered by the caller)
+  fun route_lines_of(fms):
+    def recs:
+      for List (m in fms):
+        def a = args_of(m)
+        def inp = context_ref(get_ctxt(m), #'input)
+        [args_of(inp)[0].unwrap(), args_of(inp)[1].unwrap(),
+         expr_start(m) || 0, a[0].unwrap(), a[1].unwrap(), a[2].unwrap()]
+    def keys:
+      for values(acc = []) (r in recs):
+        if acc.filter(~keep: fun (x): x[0] == r[0] && x[1] == r[1]).length() > 0
+        | acc | acc ++ [[r[0], r[1]]]
+    for List (k in keys):
+      def grp = recs.filter(~keep: fun (r): r[0] == k[0] && r[1] == k[1]).sort(fun (a, b): a[2] < b[2])
+      def msgs = grp.map(fun (r): "[" +& to_string(144 + (r[5] - 1)) +& ", " +& to_string(r[3]) +& ", " +& to_string(r[4]) +& "]")
+      "  " +& jstr(to_string(k[0]) +& ":" +& to_string(k[1])) +& ": [" +& rstr.#{string-join}(rkt.#{list}(& msgs), ", ") +& "]"
+
+  // a `{ "chan:note": [...], ... }` routes object literal for the given messages
+  fun midimap_routes_object(fms):
+    "{\n" +& rstr.#{string-join}(rkt.#{list}(& route_lines_of(fms)), ",\n") +& "\n}"
+
+  // the raw [status, data1, data2] MIDI messages one button (its `input` key)
+  // fires, in event order -- the same triples `route_lines_of` renders, as data
+  fun mm_messages_for(fms, key):
+    def grp:
+      fms.filter(~keep: fun (m):
+                          def inp = context_ref(get_ctxt(m), #'input)
+                          inp && args_of(inp)[0].unwrap() == key[0] && args_of(inp)[1].unwrap() == key[1])
+        .sort(fun (a, b): (expr_start(a) || 0) < (expr_start(b) || 0))
+    for List (m in grp):
+      def a = args_of(m)
+      [144 + (a[2].unwrap() - 1), a[0].unwrap(), a[1].unwrap()]
+
+  // JS for the set of inputs to listen to / the output to send on
+  fun ins_expr(ctxt):
+    def ps = context_ref_all_nested(ctxt, #'in_port)
+    if ps.length() > 0
+    | "[WebMidi.getInputByName(" +& jstr(to_string(args_of(ps[0])[0].unwrap())) +& ")].filter(Boolean)"
+    | "WebMidi.inputs"
+  fun out_expr(ctxt):
+    def ps = context_ref_all_nested(ctxt, #'out_port)
+    if ps.length() > 0
+    | "WebMidi.getOutputByName(" +& jstr(to_string(args_of(ps[0])[0].unwrap())) +& ") || WebMidi.outputs[0]"
+    | "WebMidi.outputs[0]"
+
+  // the one-time listener: enable WebMIDI and attach a Program-Change listener
+  // that dispatches through `globalThis._mmActiveRoutes` -- which a section's
+  // scene swaps to its own map (so different sections have different setups).
+  // Idempotent (removes the prior listener first).  No trailing pattern.
+  fun midimap_listener_js(ctxt):
+    "// --- MIDI map listener: Program Change -> the active section's routes ---\n"
+      +& "await enableWebMidi();\n"
+      +& "const _mmIns = " +& ins_expr(ctxt) +& ";\n"
+      +& "const _mmOut = " +& out_expr(ctxt) +& ";\n"
+      +& "globalThis._mmActiveRoutes = globalThis._mmActiveRoutes || {};\n"
+      +& "if (globalThis._mmFire) for (const i of WebMidi.inputs) i.removeListener('midimessage', globalThis._mmFire);\n"
+      +& "globalThis._mmFire = (e) => {\n"
+      +& "  if (e.message.command === 12) {\n"   // 12 = Program Change (single data byte)
+      +& "    const msgs = globalThis._mmActiveRoutes[e.message.channel + ':' + e.dataBytes[0]];\n"
+      +& "    if (msgs && _mmOut) for (const m of msgs) _mmOut.send(m);\n"
+      +& "  }\n};\n"
+      +& "for (const i of _mmIns) i.addListener('midimessage', globalThis._mmFire);\n"
+
+  // standalone whole-program router: the listener plus activating the whole map
+  fun midimap_router_js(ctxt):
+    midimap_listener_js(ctxt)
+      +& "globalThis._mmActiveRoutes = " +& midimap_routes_object(midimap_fms(ctxt)) +& ";\n"
+
+// midi_router: realize a standalone router (its own strudel snippet).  Ends in
+// `silence` so the block is a valid strudel line on its own.
+define_realizer midi_router:
+  fun (ctxt): midimap_router_js(ctxt) +& "silence\n"
+
+// =====================================================================
+// draw_midimap: a PICTURE of the map -- one labelled box per button, its
+// organ registration (the stops it pulls, grouped by manual) drawn inside.
+// Renders directly in the DrRacket REPL / realizer preview.  Try:
+//   realize draw_midimap: <program with a midimap>
+// It reads the readable `stop`/`piston` forms; if the map was already turned
+// into `full_midi` (by registration_to_midi), it reverse-maps the data numbers
+// through the `stop_def`/`piston_def` config, so the same art draws either way.
+// =====================================================================
+
+// --- runtime: box tree -> pict -------------------------------------------
+// a box is [title, line, ...] of strings.  mm_box builds the CONTENT (padded);
+// mm_grid sizes every content block to one uniform cell.
+fun mm_box(box):
+  def titlef = draw.Font(~size: 30, ~weight: #'bold)
+  def bodyf = draw.Font(~size: 26)
+  def title = box[0]
+  def lines = for List (i in 1 .. box.length()): box[i]
+  def head = pf.text(title, ~font: titlef)
+  def rule = pf.line(~dx: math.max(head.width, 80))
+  def body:
+    if lines.length() == 0
+    | pf.text("(empty)", ~font: bodyf)
+    | pf.stack(~horiz: #'left, ~sep: 4, & lines.map(fun (s): pf.text(s, ~font: bodyf)))
+  pf.stack(~horiz: #'left, ~sep: 9, head, rule, body).pad(~horiz: 16, ~vert: 13)
+
+// a list of box trees -> a true grid `cols` wide: every cell the same size,
+// thick dark borders, filled, cells touching, scaled up to be readable.
+fun mm_grid(boxes, cols):
+  cond
+  | boxes.length() == 0: pf.text("(empty midimap)")
+  | ~else:
+      def inners = boxes.map(mm_box)
+      def w = for values(m = 0) (p in inners): math.max(m, p.width)
+      def h = for values(m = 0) (p in inners): math.max(m, p.height)
+      fun cell(inner, fill):
+        def padded = inner.pad(~right: math.max(0, w - inner.width),
+                               ~bottom: math.max(0, h - inner.height))
+        pf.rectangle(~around: padded, ~fill: fill, ~line: "MidnightBlue", ~line_width: 4)
+      def filled = inners.map(fun (p): cell(p, "AliceBlue"))
+      def n = filled.length()
+      def nrows = math.floor((n - 1) / cols) + 1
+      def rows:
+        for List (r in 0 .. nrows):
+          for List (c in 0 .. cols):
+            def i = r * cols + c
+            if i < n | filled[i] | cell(pf.blank(~width: w, ~height: h), "GhostWhite")
+      pf.table(rows, ~horiz: #'left, ~vert: #'top, ~hsep: 0, ~vsep: 0)
+
+// sections -> a heading + grid per section, stacked.  `secs` is a list of
+// [heading-string, [box, ...]]; an empty heading means a section-less map.
+fun mm_grid_sections(secs, cols):
+  cond
+  | secs.length() == 0: pf.text("(empty midimap)")
+  | ~else:
+      def blocks:
+        for List (sb in secs):
+          def heading = sb[0]
+          def grid = mm_grid(sb[1], cols)
+          if heading == ""
+          | grid
+          | pf.stack(~horiz: #'left, ~sep: 10,
+                     pf.text(heading, ~font: draw.Font(~size: 36, ~weight: #'bold)), grid)
+      if blocks.length() == 1 | blocks[0] | pf.stack(~horiz: #'left, ~sep: 44, & blocks)
+
+// --- meta: read the map out of the context -------------------------------
+meta:
+
+  fun mm_input_key(e):
+    def i = context_ref(get_ctxt(e), #'input)
+    if i | [args_of(i)[0].unwrap(), args_of(i)[1].unwrap()] | #false
+  fun mm_same(k, e):
+    def ek = mm_input_key(e)
+    ek && ek[0] == k[0] && ek[1] == k[1]
+  fun mm_distinct(ks):
+    for values(acc = []) (k in ks):
+      if acc.filter(~keep: fun (y): y[0] == k[0] && y[1] == k[1]).length() > 0 | acc | acc ++ [k]
+
+  fun mm_tree_to_syntax(node, ctx):
+    cond
+    | node is_a String: Syntax.make(node, ctx)
+    | ~else:
+        def [e, ...] = node.map(fun (x): mm_tree_to_syntax(x, ctx))
+        '[$e, ...]'
+
+  // like mm_tree_to_syntax but also carries numbers through as literals, so a
+  // console record `[heading, chan, program, [labels], [[status,d1,d2], ...]]`
+  // round-trips to a Rhombus value the extractor reads back
+  fun mm_data_to_syntax(node, ctx):
+    cond
+    | node is_a String: Syntax.make(node, ctx)
+    | node is_a List:
+        def [e, ...] = node.map(fun (x): mm_data_to_syntax(x, ctx))
+        '[$e, ...]'
+    | ~else: Syntax.make(node, ctx)
+
+  // every button (chan, program) referenced by a stop / piston / full_midi
+  fun mm_slots(ctxt):
+    def es = context_ref_all_nested(ctxt, #'stop)
+               ++ context_ref_all_nested(ctxt, #'piston)
+               ++ context_ref_all_nested(ctxt, #'full_midi)
+    def keys = mm_distinct(es.map(mm_input_key).filter(~keep: fun (k): k))
+    keys.sort(fun (a, b): if a[0] == b[0] | a[1] < b[1] | a[0] < b[0])
+
+  // [manual, stop-name] pairs for one button.  `keep` filters elements (e.g. to
+  // one section), so the SAME button can pull different stops in different
+  // sections without the pictures merging.  Only STOPS are drawn -- the
+  // general-cancel piston (`gc`) that every registration fires first is a MIDI
+  // mechanism (it wipes the previous registration), not part of what the button
+  // pulls, so it is left out of the picture.
+  fun mm_pairs(ctxt, key, keep):
+    def stops = context_ref_all_nested(ctxt, #'stop).filter(~keep: fun (e): mm_same(key, e) && keep(e))
+    cond
+    | stops.length() > 0:
+        for List (s in stops): [to_string(args_of(s)[0].unwrap()), to_string(args_of(s)[1].unwrap())]
+    | ~else:
+        // already rewritten to full_midi: keep only the numbers that are STOPS
+        // (a stop_def match); skip the piston/gc and anything unrecognized
+        def fms:
+          context_ref_all_nested(ctxt, #'full_midi).filter(~keep: fun (e): mm_same(key, e) && keep(e))
+            .sort(fun (a, b): (expr_start(a) || 0) < (expr_start(b) || 0))
+        def sdefs = context_ref_all(ctxt, #'stop_def)
+        for values(acc = []) (m in fms):
+          def num = args_of(m)[0].unwrap()
+          def sd:
+            for values(f = #false) (d in sdefs):
+              if !f && args_of(d)[2].unwrap() == num
+              | [to_string(args_of(d)[0].unwrap()), to_string(args_of(d)[1].unwrap())] | f
+          if sd | acc ++ [sd] | acc
+
+  // pairs -> text lines per manual, wrapping long manuals to <= `per` stops per
+  // line (a hanging indent on continuations) so no one cell blows out the grid
+  // width and shrinks the whole thing when it is fit to a pane.
+  fun mm_lines(pairs):
+    def per = 3
+    // the manuals actually present, in first-appearance order (NOT a hardcoded
+    // list -- organ manuals differ: I/II/III/P on one, Gt/Sw/Ped on another)
+    def mans:
+      for values(acc = []) (p in pairs):
+        if acc.filter(~keep: fun (m): m == p[0]).length() > 0 | acc | acc ++ [p[0]]
+    for values(acc = []) (man in mans):
+      def names = pairs.filter(~keep: fun (p): p[0] == man).map(fun (p): p[1])
+      def label = man
+      def nchunks = math.floor((names.length() - 1) / per) + 1
+      def lines:
+        for List (ci in 0 .. nchunks):
+          def part = for List (j in (ci * per) .. math.min((ci + 1) * per, names.length())): names[j]
+          def prefix = if ci == 0 | label +& "   " | "      "
+          prefix +& rstr.#{string-join}(rkt.#{list}(& part), "  ")
+      acc ++ lines
+
+  fun mm_box_tree(ctxt, key, keep = fun (e): #true):
+    def title = "PC " +& to_string(key[1]) +& "  (ch " +& to_string(key[0]) +& ")"
+    [title] ++ mm_lines(mm_pairs(ctxt, key, keep))
+
+  // an element's section (a list of name-strings; [] = section-less)
+  fun mm_elem_section(e):
+    def s = context_ref(get_ctxt(e), #'section)
+    if s | args_of(s).map(fun (a): to_string(a.unwrap())) | []
+  // all input-bearing map elements (stops / pistons / already-rewritten msgs)
+  fun mm_input_elems(ctxt):
+    (context_ref_all_nested(ctxt, #'stop)
+       ++ context_ref_all_nested(ctxt, #'piston)
+       ++ context_ref_all_nested(ctxt, #'full_midi))
+      .filter(~keep: fun (e): mm_input_key(e))
+  // the distinct sections that carry a midimap, in first-appearance order
+  fun mm_sections(ctxt):
+    for values(acc = []) (e in mm_input_elems(ctxt)):
+      def s = mm_elem_section(e)
+      if acc.filter(~keep: fun (x): x == s).length() > 0 | acc | acc ++ [s]
+
+  // --- meta-phase pict (a copy of the runtime mm_box/mm_grid, drawn with the
+  //     meta pict `mpf`, so the SCRIBBLER can rasterize the grid at build time)
+  fun mm_box_m(box):
+    def titlef = mdraw.Font(~size: 30, ~weight: #'bold)
+    def bodyf = mdraw.Font(~size: 26)
+    def title = box[0]
+    def lines = for List (i in 1 .. box.length()): box[i]
+    def head = mpf.text(title, ~font: titlef)
+    def rule = mpf.line(~dx: math.max(head.width, 80))
+    def body:
+      if lines.length() == 0
+      | mpf.text("(empty)", ~font: bodyf)
+      | mpf.stack(~horiz: #'left, ~sep: 4, & lines.map(fun (s): mpf.text(s, ~font: bodyf)))
+    mpf.stack(~horiz: #'left, ~sep: 9, head, rule, body).pad(~horiz: 16, ~vert: 13)
+  fun mm_grid_m(boxes, cols):
+    cond
+    | boxes.length() == 0: mpf.text("(empty midimap)")
+    | ~else:
+        def inners = boxes.map(mm_box_m)
+        def w = for values(m = 0) (p in inners): math.max(m, p.width)
+        def h = for values(m = 0) (p in inners): math.max(m, p.height)
+        fun cell(inner, fill):
+          def padded = inner.pad(~right: math.max(0, w - inner.width),
+                                 ~bottom: math.max(0, h - inner.height))
+          mpf.rectangle(~around: padded, ~fill: fill, ~line: "MidnightBlue", ~line_width: 4)
+        def filled = inners.map(fun (p): cell(p, "AliceBlue"))
+        def n = filled.length()
+        def nrows = math.floor((n - 1) / cols) + 1
+        def rows:
+          for List (r in 0 .. nrows):
+            for List (c in 0 .. cols):
+              def i = r * cols + c
+              if i < n | filled[i] | cell(mpf.blank(~width: w, ~height: h), "GhostWhite")
+        mpf.table(rows, ~horiz: #'left, ~vert: #'top, ~hsep: 0, ~vsep: 0)
+
+  // rasterize a meta pict to `dir/tag-<hash>.png`, return its path (cached by
+  // the pict's own png bytes, so an unchanged map is not repainted)
+  fun mm_rasterize(pict, dir, tag):
+    def bs = mfc.#{convert}(pict, #'#{png-bytes})
+    mfile.#{make-directory*}(dir)
+    def h = to_string(rkt.#{abs}(rkt.#{equal-hash-code}(bs)))
+    def png = rkt.#{path->string}(rkt.#{path->complete-path}(dir +& "/" +& tag +& "-" +& h +& ".png"))
+    cond
+    | rkt.#{file-exists?}(png): png
+    | ~else:
+        def f = rkt.#{open-output-file}(png, ~exists: #'replace)
+        rkt.#{write-bytes}(bs, f)
+        rkt.#{close-output-port}(f)
+        png
+
+define_realizer draw_midimap:
+  fun (ctxt):
+    // one headed grid per section (so the same button can differ per section);
+    // a section-less map draws as a single unheaded grid
+    def sec_boxes:
+      for List (sec in mm_sections(ctxt)):
+        def keep = fun (e): mm_elem_section(e) == sec
+        def es = mm_input_elems(ctxt).filter(~keep: keep)
+        def keys = mm_distinct(es.map(mm_input_key))
+        def boxes = for List (k in keys): mm_box_tree(ctxt, k, keep)
+        def heading = if sec == [] | "" | "" +& rstr.#{string-join}(rkt.#{list}(& sec), " / ")
+        [heading, boxes]
+    def ctx0 = head_id_of(ctxt[0])
+    'mm_grid_sections($(mm_tree_to_syntax(sec_boxes, ctx0)), 4)'
+
+// =====================================================================
+// midimap_console: the map as DATA for an on-screen stop console -- one
+// record per button, in section then (chan, program) order:
+//   [section-heading, chan, program, [label-line, ...], [[status,d1,d2], ...]]
+// The label lines are `draw_midimap`'s box text (PC number + the stops it
+// pulls, per manual); the messages are the raw MIDI the button fires (the
+// registration expanded by `registration_to_midi`, same as the router sends).
+// A clicker (gestalt-preview's stop console) sends the messages to IAC.
+// =====================================================================
+define_realizer midimap_console:
+  fun (ctxt):
+    def all_fms = midimap_fms(ctxt)
+    def records:
+      for List (sec in mm_sections(ctxt)):
+        def keep = fun (e): mm_elem_section(e) == sec
+        def es = mm_input_elems(ctxt).filter(~keep: keep)
+        def keys = mm_distinct(es.map(mm_input_key))
+        def heading = if sec == [] | "" | "" +& rstr.#{string-join}(rkt.#{list}(& sec), " / ")
+        for List (k in keys):
+          [heading, k[0], k[1], mm_box_tree(ctxt, k, keep),
+           mm_messages_for(all_fms.filter(~keep: keep), k)]
+    def flat:
+      for values(acc = []) (grp in records): acc ++ grp
+    def ctx0 = head_id_of(ctxt[0])
+    '$(mm_data_to_syntax(flat, ctx0))'

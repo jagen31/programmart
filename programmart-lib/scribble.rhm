@@ -20,9 +20,10 @@
 
 import:
   programmart open
-  lib("programmart/resources.rhm") open   // art_program, program_pick
-  lib("tonart4/main.rhm") open
-  lib("tonart4/lilypond.rhm") open    // engrave, notes_to_staves, ...
+  programmart/resources open   // art_program, program_pick
+  tonart4/main open
+  programmart/midimap as mm  // meta helpers to embed a midimap image
+  tonart4/lilypond open    // engrave, notes_to_staves, ...
   lib("racket/base.rkt") as rkt
   lib("racket/system.rkt") as sys
   lib("racket/file.rkt") as rfile
@@ -54,12 +55,25 @@ meta:
     // dance converted by arm_diagram_to_image, laid out with the score) counts,
     // carrying the embedding's coordinates down (see facade's context_ref_all_nested)
     context_ref_all_nested(ctxt, #'image).filter(~keep: fun (e): section_of(e, secs))
+  // `editor_slide "png"`: a picture of a score editor (from score-dance-editor's
+  // `editors_to_images`).  Unlike `image`, it is a STANDALONE slide -- never
+  // baked into a staff -- so it shows next to a section's score, not on it.
+  fun editor_slides_in(ctxt, secs):
+    context_ref_all_nested(ctxt, #'editor_slide).filter(~keep: fun (e): section_of(e, secs))
   // the first form of type `name` in `secs`, or #false
   fun first_in(ctxt, name, secs):
     def fs = context_ref_all(ctxt, name).filter(~keep: fun (e): section_of(e, secs))
     if fs.length() > 0 | fs[0] | #false
   fun scripts_in(ctxt, secs):
     context_ref_all(ctxt, #'script).filter(~keep: fun (e): section_of(e, secs))
+  fun songs_in(ctxt, secs):
+    context_ref_all(ctxt, #'song).filter(~keep: fun (e): section_of(e, secs))
+  fun lyrics_in(ctxt, secs):
+    context_ref_all(ctxt, #'lyric).filter(~keep: fun (e): section_of(e, secs))
+  // bold performance text above the staff (e.g. registration names from a
+  // `<comp>_text` rewriter); nested like notes, since it rides in the music
+  fun perf_texts_in(ctxt, secs):
+    context_ref_all_nested(ctxt, #'perf_text).filter(~keep: fun (e): section_of(e, secs))
   // the `music` embeddings in a section (each an ix__ item that may carry an
   // `index`), so a score can be placed at its own position among the scripts
   fun musics_in(ctxt, secs):
@@ -94,6 +108,23 @@ meta:
   fun script_paras(ctxt, secs):
     for values(acc = "") (sc in scripts_in(ctxt, secs)):
       acc +& script_block_paras(sc)
+  // a song block -> an indented lyric sheet: a `♪` lead, each `verse` line
+  // plain and each `refrain` line italic, the lines separated by a linebreak
+  fun song_block_paras(sg):
+    def lines:
+      for values(a = "") (it in (sg.group_property(#'inner) || [])):
+        def piece:
+          cond
+          | head_of(it) == #'verse:   esc(args_of(it)[0].unwrap())
+          | head_of(it) == #'refrain: "@italic{" +& esc(args_of(it)[0].unwrap()) +& "}"
+          | ~else:                    ""
+        cond
+        | piece == "": a
+        | a == "":     "@bold{♪}  " +& piece
+        | ~else:       a +& "@linebreak[]\n" +& piece
+    if lines == ""
+    | ""
+    | "@styled[\"margin:.5em 0 .5em 1.6em;color:#2a2a3a;\"]{@para{" +& lines +& "}}\n"
   fun slides_in(ctxt, secs):
     context_ref_all(ctxt, #'slide)
       .filter(~keep: fun (e): section_of(e, secs))
@@ -143,6 +174,9 @@ meta:
       +& "@(define (bgsection color title . body)\n"
       +& "   (apply styled (string-append \"background-color:\" color \";padding:.5em 1em;margin:.6em 0;border-radius:6px;\")\n"
       +& "     (if title (cons (paragraph sectitle-style (bold (larger title))) body) body)))\n"
+      +& "@(define (bgsubsection color title . body)\n"
+      +& "   (apply styled (string-append \"background-color:\" color \";padding:.35em 1em;margin:.3em 0 .3em 2.2em;border-radius:6px;border-left:3px solid rgba(0,0,0,.22);\")\n"
+      +& "     (if title (cons (paragraph sectitle-style (bold title)) body) body)))\n"
       +& "@(define (slideframe title . body)\n"
       +& "   (styled (string-append \"border:1px solid #888;border-radius:8px;background:#fff;\"\n"
       +& "                          \"box-shadow:0 3px 12px rgba(0,0,0,.18);width:640px;min-height:360px;\"\n"
@@ -166,7 +200,8 @@ meta:
     def music:
       if notes.length() > 0
       | (block:
-           def png = engrave_cropped(ly_document_staves(notes_to_staves(notes)), dir, tag, "png")
+           def texts = context_ref_all_nested(content, #'perf_text)
+           def png = engrave_cropped(ly_document_staves(notes_to_staves(notes, 4, [], #false, [], texts)), dir, tag, "png")
            "@image[\"" +& abspath(png) +& "\"]{score}\n")
       | ""
     "@slideframe[\"" +& slit(args_of(s)[0].unwrap()) +& "\"]{\n"
@@ -187,7 +222,9 @@ meta:
     // face) -- so a program need not declare a section just to show a score
     def all_secs:
       def secs = sections_by_index(ctxt)
-      if notes_in(ctxt, []).length() > 0 | [[]] ++ secs | secs
+      if notes_in(ctxt, []).length() > 0 || editor_slides_in(ctxt, []).length() > 0
+      | [[]] ++ secs
+      | secs
     // engrave every section's score up front, in ONE parallel batch (each
     // lilypond run is independent), then look the PNGs up while building the
     // document -- much faster than one lilypond process per section
@@ -196,7 +233,7 @@ meta:
       def notes = notes_in(ctxt, secs)
       def imgs = images_in(ctxt, secs)
       def [bar_len, time_str] = time_sig_info(first_in(ctxt, #'time_sig, secs))
-      [ly_document_staves(notes_to_staves(notes, bar_len, imgs, time_str)), dir, sec_id(secs)]
+      [ly_document_staves(notes_to_staves(notes, bar_len, imgs, time_str, lyrics_in(ctxt, secs), perf_texts_in(ctxt, secs))), dir, sec_id(secs)]
     def pngs = engrave_cropped_all(jobs)
     // pngs are in note_secs order; walk sections and pull the next one for
     // each that has a score
@@ -207,8 +244,11 @@ meta:
     fun idx_key(e):
       def ix = expr_index(e)
       if ix.length() > 0 | ix | [big]
-    def blocks:
-      for values(acc = "") (secs in all_secs):
+    // build each section's body FIRST (in program order, so the `png_i` walk
+    // over engraved scores stays aligned), then assemble -- so a grouping
+    // parent can be shown once we know whether any of its children render.
+    def entries:
+      for List (secs in all_secs):
         // no `art_title` -> no title rendered at all (no coordinate-name
         // fallback); the `@bgsection` below is handed `#f` and omits the heading
         def label = first_string_in(ctxt, #'art_title, secs)
@@ -229,12 +269,34 @@ meta:
                def slides = for values(a = "") (im in imgs):
                  a +& "@image[\"" +& abspath(expr_image(im)) +& "\"]{slide}\n@linebreak[]\n"
                if slides == "" | [] | [[[big], slides]])
+        // editor pictures render as their own slides, ALWAYS -- so a section with
+        // both a score and an editor shows both (score_piece is score-OR-slides)
+        def editor_piece:
+          def slides = for values(a = "") (im in editor_slides_in(ctxt, secs)):
+            a +& "@image[\"" +& abspath(args_of(im)[0].unwrap()) +& "\"]{slide}\n@linebreak[]\n"
+          if slides == "" | [] | [[[big], slides]]
         // one piece per script block (so the score can fall between them),
         // then text lines and rules; interleave all by index, unindexed last
         def script_pieces = for List (sc in scripts_in(ctxt, secs)):
           [idx_key(sc), script_block_paras(sc)]
+        def song_pieces = for List (sg in songs_in(ctxt, secs)):
+          [idx_key(sg), song_block_paras(sg)]
         def tail_pieces = [[[big], text_paras(ctxt, secs) +& rules_in(ctxt, secs)]]
-        def all_pieces = script_pieces ++ tail_pieces ++ score_piece
+        // a midimap in this section -> a drawn grid of its registration boxes,
+        // rasterized to a PNG and dropped in as an image (unindexed, so last)
+        def midimap_piece:
+          def es = (context_ref_all_nested(ctxt, #'stop)
+                      ++ context_ref_all_nested(ctxt, #'piston)
+                      ++ context_ref_all_nested(ctxt, #'full_midi))
+                     .filter(~keep: fun (e): section_of(e, secs))
+          def keys = mm.mm_distinct(es.map(mm.mm_input_key).filter(~keep: fun (k): k))
+          cond
+          | keys.length() == 0: []
+          | ~else:
+              def boxes = for List (k in keys): mm.mm_box_tree(ctxt, k, fun (e): section_of(e, secs))
+              def png = mm.mm_rasterize(mm.mm_grid_m(boxes, 4), dir, "midimap")
+              [[[big], "@image[\"" +& abspath(png) +& "\"]{midimap}\n@linebreak[]\n"]]
+        def all_pieces = script_pieces ++ song_pieces ++ tail_pieces ++ score_piece ++ editor_piece ++ midimap_piece
         def tagged = for List (i in 0 .. all_pieces.length()):
           [all_pieces[i][0], i, all_pieces[i][1]]
         def sorted = tagged.sort(fun (a, b):
@@ -243,16 +305,43 @@ meta:
                                    | index_less(b[0], a[0]): #false
                                    | ~else: a[1] < b[1])
         def body = for values(a = "") (t in sorted): a +& t[2]
-        // a section with no body -- no score, scripts, slides, text or rules --
-        // is not rendered at all, even if it carries a `bg` (a colour overlaid
-        // on a section absent from THIS program must not draw an empty tinted
-        // block) or a title.
+        [secs, label, color, body]
+    // the sections that actually render something of their own
+    def nonblank = entries.filter(~keep: fun (e): ! is_blank(e[3]))
+    // is `secs` a PROPER prefix of `t` (its section path)?  (compares the
+    // shorter against the head of the longer; the length guard makes it proper)
+    fun sec_prefix_of(secs, t):
+      (secs.length() < t.length())
+        && (for values(ok = #true) (x in secs, y in t): ok && x == y)
+    // is `secs` a proper ancestor of a section that renders? (its content lives
+    // in nested child sections, e.g. an organ section whose soft/yuge maps sit
+    // in child sections) -- such a grouping parent still shows its heading.
+    fun groups_a_child(secs):
+      for values(found = #false) (e in nonblank):
+        found || sec_prefix_of(secs, e[0])
+    // a section with no body -- no score, scripts, slides, text or rules -- is
+    // not rendered at all, even if it carries a `bg` (a colour overlaid on a
+    // section absent from THIS program must not draw an empty tinted block) or a
+    // title.  EXCEPTION: a titled grouping parent (its content in child
+    // sections) renders its heading alone, so the children appear as
+    // subsections under it instead of orphaned headings.
+    def blocks:
+      for values(acc = "") (e in entries):
+        def secs = e[0]
+        def label = e[1]
+        def color = e[2]
+        def body = e[3]
+        def title_arg = if label | "\"" +& slit(label) +& "\"" | "#f"
+        // a nested section (depth >= 2, e.g. a scene inside an act) renders as
+        // an indented subsection block
+        def sec_fn = if secs.length() >= 2 | "@bgsubsection[\"" | "@bgsection[\""
         cond
-        | is_blank(body): acc
-        | ~else:
-            def title_arg = if label | "\"" +& slit(label) +& "\"" | "#f"
-            acc +& "@bgsection[\"" +& color +& "\" " +& title_arg +& "]{\n"
+        | ! is_blank(body):
+            acc +& sec_fn +& color +& "\" " +& title_arg +& "]{\n"
               +& body +& "}\n\n"
+        | label && groups_a_child(secs):
+            acc +& sec_fn +& color +& "\" " +& title_arg +& "]{\n}\n\n"
+        | ~else: acc
     "#lang scribble/base\n\n" +& scribble_preamble()
       +& (if title | "@title{" +& esc(title) +& "}\n\n" | "")
       +& blocks

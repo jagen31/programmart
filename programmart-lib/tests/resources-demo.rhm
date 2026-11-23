@@ -5,7 +5,7 @@
 
 import:
   programmart open
-  lib("programmart/resources.rhm") open
+  programmart/resources open
 
 define_object note
 

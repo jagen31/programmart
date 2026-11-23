@@ -1,0 +1,44 @@
+#lang rhombus/and_meta
+
+// =====================================================================
+// Programmart -- the song vocabulary, a sibling of `script.rhm` for the
+// sung numbers of a musical.  A section's `art_title` is the song's title;
+// this holds its lyrics.
+//
+//   verse "line"        an object: one sung line (rendered plain)
+//   refrain "line"      an object: a chorus line (rendered italic, the
+//                       printed-libretto convention for the refrain)
+//   song: verse …; refrain …
+//                       an embedding that gathers a number's lyrics into
+//                       one block (like `script:`, its items are held as
+//                       the form's `inner`, in order), so a realizer can
+//                       set them as a cohesive lyric sheet
+//
+// The scribble realizer reads these by head symbol, so it renders them
+// without importing this module.
+// =====================================================================
+
+import:
+  facade open
+
+export:
+  song verse refrain
+  meta:
+    song_items verse_text refrain_text
+
+// ---------------------------------------------------------------------
+// vocabulary
+// ---------------------------------------------------------------------
+
+define_object verse       // verse "When the lamplight leans on the square"
+define_object refrain     // refrain "and the clock forgets to chime"
+
+define_embedding song:    // song: verse …; refrain …
+  fun (expr): rewrite(body_of(expr))
+
+meta:
+  // the (rewritten) verse/refrain items inside a song, in order
+  fun song_items(s): s.group_property(#'inner) || []
+  // the text of a verse / refrain line
+  fun verse_text(e): to_string(args_of(e)[0].unwrap())
+  fun refrain_text(e): to_string(args_of(e)[0].unwrap())

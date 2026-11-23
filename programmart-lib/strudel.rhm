@@ -14,7 +14,8 @@
 //   - a live gain knob `let <sid>_g = 0`
 //   - a `const <sid>_scene = () => {...}` that mutes every other section
 //     and unmutes this one (and sets the page background to its `bg`)
-//   - a `$:` play line gated on `<sid>_g`
+//   - a `$:` play line gated on `<sid>_g` via `.mul(gain(<sid>_g))`, which
+//     MULTIPLIES each voice's gain (unset gains just take the knob's value)
 //
 // Notes convert exactly as tonart's `note->timecat`: a note at [s,e] in a
 // section of length L becomes `timecat([s, silence], [e-s, note("..").s(inst)],
@@ -31,7 +32,8 @@
 
 import:
   programmart open
-  lib("tonart4/main.rhm") open        // note, music, voice, volume, divisions
+  tonart4/main open        // note, music, voice, volume, pan, unison, detune, divisions
+  programmart/midimap as mm  // its meta exports (midimap_router_js, midimap_present) land at phase 1
   meta:
     lib("racket/base.rkt") as rkt
     lib("racket/string.rkt") as rstr
@@ -44,9 +46,9 @@ export:
 
 // raw strudel dropped into a section's scene; emitted verbatim
 define_object strudel        // strudel "s(\"bd*4\")"
-// per-voice (or whole-music) synth marker, read by the realizer.  Injected
-// with `rewrite_in_music: instrument "supersaw"` (optionally under `voice@`).
-define_object instrument     // instrument "supersaw"
+// `instrument` (the per-voice / whole-music synth marker this realizer reads)
+// is defined in tonart4; it's re-exported here so existing imports keep working.
+// Inject with `rewrite_in_music: instrument "supersaw"` (optionally under `voice@`).
 
 meta:
   // --- little helpers ------------------------------------------------
@@ -59,12 +61,19 @@ meta:
     if math.floor(xf) == xf
     | to_string(rkt.#{inexact->exact}(xf))
     | to_string(xf)
+  // the surrounding value of numeric music object `key` for note `n` as a JS
+  // number string, or `dflt` when the note's music body sets none
+  fun surrounding_num(inner, n, key, dflt):
+    def fs = context_ref_surrounding(inner, get_ctxt(n), key)
+    if fs.length() > 0 | numjs(args_of(fs[0])[0].unwrap()) | dflt
   // "Look mom!" -> "Look_mom"; used to build JS identifiers from section
   // name segments (non-alphanumeric runs collapse to one underscore)
   fun sanitize(sym):
     def s = to_string(sym)
     def cleaned = rkt.#{regexp-replace*}(rkt.#{regexp}("[^A-Za-z0-9]+"), s, "_")
-    if cleaned == "" | "x" | cleaned
+    // immutable: Rhombus `==` compares mutable strings by identity, so sid
+    // lookups (has_dance, voice grouping) must compare immutable ids by content
+    rkt.#{string->immutable-string}(if rkt.#{string=?}(cleaned, "") | "x" | cleaned)
   // section path (list of symbols) -> JS id; [] (no section) -> "_main"
   fun sid_of(secs):
     if secs.length() == 0 | "_main" | join(secs.map(sanitize), "_")
@@ -86,20 +95,26 @@ meta:
     p +& acc_str(a) +& to_string(o)
   // one timecat string for `n`, placed at [offset+start, offset+end] within a
   // section of total length `section_len`.  `inner` is the note's `music`
-  // body -- where `instrument` / `volume` are looked up (a surrounding lookup,
-  // so a voice-scoped `instrument` only reaches its voice's notes).
+  // body -- where `instrument` / `volume` / `pan` / `unison` / `detune` are
+  // looked up (a surrounding lookup, so a voice-scoped marker only reaches its
+  // voice's notes), each falling back to a default when the note sets none.
   fun note_timecat(n, offset, section_len, inner):
     def start = offset + (expr_start(n) || 0)
     def e0 = expr_end(n)
     def end = offset + (if e0 | e0 | (expr_start(n) || 0))
     def insts = context_ref_surrounding(inner, get_ctxt(n), #'instrument)
     def inst = if insts.length() > 0 | to_string(args_of(insts[0])[0].unwrap()) | "square"
-    def vols = context_ref_surrounding(inner, get_ctxt(n), #'volume)
-    def vol_str = if vols.length() > 0 | ".gain(" +& numjs(args_of(vols[0])[0].unwrap()) +& ")" | ""
+    // synth-voice effects, each from its own music object or a default; gain is
+    // an interpretation of `volume`
+    def pan_js = surrounding_num(inner, n, #'pan, "0.4")
+    def uni_js = surrounding_num(inner, n, #'unison, "5")
+    def det_js = surrounding_num(inner, n, #'detune, "0.1")
+    def vol_js = surrounding_num(inner, n, #'volume, "0.6")
+    def fx = ".pan(" +& pan_js +& ").unison(" +& uni_js +& ").detune(" +& det_js +& ").gain(" +& vol_js +& ")"
     def lead = if start == 0 | "" | "[" +& numjs(start) +& ", silence], "
     def tail = if end == section_len | "" | ", [" +& numjs(section_len - end) +& ", silence]"
     "timecat(" +& lead +& "[" +& numjs(end - start) +& ", note(" +& jstr(note_pitch(n))
-      +& ").s(" +& jstr(inst) +& ")" +& vol_str +& "]" +& tail +& ")"
+      +& ").s(" +& jstr(inst) +& ")" +& fx +& "]" +& tail +& ")"
 
   // --- per-section music ------------------------------------------
   fun musics_in_sec(ctxt, secs):
@@ -118,10 +133,10 @@ meta:
     musics_in_sec(ctxt, secs).filter(~keep: fun (m): notes_of(m).length() > 0)
   // [ [voice_str, [timecat, ...]], ... ] in first-appearance order, plus the
   // section's total length -- blocks concatenate along time (offset advances)
-  fun voice_timecats(ctxt, secs):
+  fun voice_timecats(ctxt, secs, len = #false):
     def blocks = blocks_in_sec(ctxt, secs)
     def total0 = for values(s = 0) (m in blocks): s + block_len(m)
-    def total = if total0 == 0 | 1 | total0
+    def total = len || (if total0 == 0 | 1 | total0)
     // fold blocks, threading the time offset in a single [offset, groups]
     // accumulator; `groups` is the voice -> tcs pairs in appearance order
     def st:
@@ -138,10 +153,36 @@ meta:
             | acc ++ [[v, [tc]]]
         [offset + block_len(m), acc2]
     [st[1], total]
-  // a section's divisions (first block that declares one), else 1
-  fun sec_divisions(ctxt, secs):
-    def ds = context_ref_all_nested(ctxt, #'divisions).filter(~keep: fun (d): section_of(d, secs))
-    if ds.length() > 0 | args_of(ds[0])[0].unwrap() | 1
+
+  // notes' total length in a section (>= 1), ignoring any strudel windows
+  fun notes_total(ctxt, secs):
+    def blocks = blocks_in_sec(ctxt, secs)
+    def t0 = for values(s = 0) (m in blocks): s + block_len(m)
+    if t0 == 0 | 1 | t0
+
+  // gate a raw strudel pattern to its interval [s, e) within a `span`-cycle
+  // section loop: mask with a one-cycle boolean (0 before the window, 1 across
+  // it, 0 after) slowed to `span`, so one weight unit is one cycle.  no
+  // interval, or a window covering the whole span, stays ungated.
+  fun gate_js(body0, s, e, span):
+    // the voices loop every `span` cycles (`.slow(span)`), but a raw pattern
+    // runs on Strudel's global cycle clock -- with a fractional span (68.75)
+    // it drifts off the beat on every pass after the first.  `ribbon` restarts
+    // it each `span` cycles, with its cycle 0 at its window start `s`.
+    def body:
+      if span > 0
+      | "(" +& body0 +& ").ribbon(" +& numjs(0 - s) +& ", " +& numjs(span) +& ")"
+      | body0
+    cond
+    | e == #false: body
+    | e <= s: body
+    | s <= 0 && e >= span: body
+    | ~else:
+        def pre = if s > 0 | ["0@" +& numjs(s)] | []
+        def mid = ["1@" +& numjs(e - s)]
+        def post = if e < span | ["0@" +& numjs(span - e)] | []
+        "(" +& body +& ").mask(slow(" +& numjs(span) +& ", "
+          +& jstr(join(pre ++ mid ++ post, " ")) +& "))"
 
   // --- script -> JS comment ---------------------------------------
   fun script_comment(sc):
@@ -168,7 +209,7 @@ meta:
 // --- dance: poses in a section's music -> a guitarHero strip + `_dance()` ---
 meta:
   // the arm_diagram poses in a section's music blocks, sorted by beat, as
-  // [start, l, r, facing-string, voice-string]
+  // [start, l, r, facing-string, voice-string, end]
   fun section_poses(ctxt, secs):
     // find arm_diagram poses at ANY nesting depth in the section (they may be
     // inside a `dance` art var's own music/seq), carrying their merged coords
@@ -181,7 +222,8 @@ meta:
             def a = args_of(e)
             def fc = context_ref(get_ctxt(e), #'facing)
             def face = if fc | to_string(args_of(fc)[0].unwrap()) | "towards"
-            acc ++ [[s, a[0].unwrap(), a[1].unwrap(), face, voice_id(e)]]
+            def en = expr_end(e)
+            acc ++ [[s, a[0].unwrap(), a[1].unwrap(), face, voice_id(e), (en || s)]]
         | ~else: acc
     raw.sort(fun (x, y): x[0] < y[0])
 
@@ -198,7 +240,13 @@ meta:
     | poses.length() == 0: #false
     | ~else:
         def max_start = poses[poses.length() - 1][0]
-        def total = if music_total > max_start | music_total | max_start + 1
+        // cycle = min(dance's own length, music length): a SHORT dance loops at
+        // its own pace over a longer piece (not stretched to fill it, which
+        // halves its speed); a dance that meets/exceeds the music is clamped to
+        // the music so it plays once, aligned, without drifting
+        def dance_len = for values(mx = 0) (p in poses): if p[5] > mx | p[5] | mx
+        def own = if dance_len > max_start | dance_len | max_start + 1
+        def total = if own < music_total | own | music_total
         // one dancer (strip row) per voice; each carries its own poses as
         // frames [start, dur, l, r, face] (dur to the next pose in that voice)
         def voices = distinct(poses.map(fun (p): p[4]))
@@ -220,9 +268,12 @@ meta:
                                                                                rkt.#{string->symbol}(f[4]))))))
         sd.#{render-section-strip!}(dancers, total, rkt.#{string->symbol}("rhythm"), rhythm_file)
         sd.#{render-section-strip!}(dancers, total, rkt.#{string->symbol}("uniform"), uniform_file)
+        // auto-publish the strips into strudel's public/img/ so their `/img/`
+        // URLs resolve -- no manual copy (the 404 / broken-image dance symptom)
+        sd.#{publish-strip!}(rhythm_file)
+        sd.#{publish-strip!}(uniform_file)
         // ... referenced by their strudel-served `/img/` URL, with a content-hash
-        // `?v=` so a re-danced strip busts the browser cache (copy the
-        // strudel-figures/ PNGs into strudel's public/img/ before playing)
+        // `?v=` so a re-danced strip busts the browser cache
         def rhythm_url = "/img/arm-strip-" +& sid +& ".png?v=" +& sd.#{file-hash}(rhythm_file)
         def uniform_url = "/img/arm-strip-" +& sid +& "-uniform.png?v=" +& sd.#{file-hash}(uniform_file)
         // guitarHero onsets: the distinct beats a pose lands on (co-beat duet
@@ -234,6 +285,12 @@ meta:
 define_realizer program_strudeler:
   fun (ctxt):
     def secs_list = sections_by_index(ctxt)
+    // any midimap in the program -> emit the one-time Program-Change listener;
+    // each section then activates its own routes in its `_scene()` (below)
+    def midimap_listener = if mm.midimap_present(ctxt) | mm.midimap_listener_js(ctxt) | ""
+    // a section's own midimap messages (input-bearing full_midi in that section)
+    fun section_mm_fms(secs):
+      mm.midimap_fms(ctxt).filter(~keep: fun (m): section_of(m, secs))
     def sids = for List (secs in secs_list): sid_of(secs)
     // every section's gain-knob name -- a `_scene()` mutes them all, then
     // unmutes its own
@@ -253,9 +310,21 @@ define_realizer program_strudeler:
     def section_blocks:
       for List (secs in secs_list):
         def sid = sid_of(secs)
-        def [groups, total] = voice_timecats(ctxt, secs)
-        def divs = sec_divisions(ctxt, secs)
-        def slow = total / divs
+        // raw strudel embeds authored in this section
+        def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
+        // section loop length: the notes' span, stretched to cover any
+        // interval-placed strudel window so windowed patterns gate in sync
+        def max_raw_end:
+          for values(mx = 0) (r in raws):
+            def e = expr_end(r)
+            if e && e > mx | e | mx
+        def note_len = notes_total(ctxt, secs)
+        def span = if max_raw_end > note_len | max_raw_end | note_len
+        def [groups, total] = voice_timecats(ctxt, secs, span)
+        // one cycle per interval unit: tonart4's musicxml_to_tonart already emits
+        // beats, so DON'T divide by `divisions` here (that double-counts and plays
+        // the section `divisions`x too fast)
+        def slow = span
         // per-voice consts
         def voice_consts:
           join(for List (g in groups):
@@ -264,11 +333,11 @@ define_realizer program_strudeler:
                  "const " +& sid +& "_" +& v +& " = stack(\n  " +& join(tcs, ",\n  ")
                    +& ").slow(" +& numjs(slow) +& ");",
                "\n")
-        // raw strudel embeds authored in this section
-        def raws = context_ref_all(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
         def raw_consts:
           join(for List (r in raws, i in 0 ..):
-                 "const " +& sid +& "_x" +& to_string(i) +& " = " +& to_string(args_of(r)[0].unwrap()) +& ";",
+                 def body = to_string(args_of(r)[0].unwrap())
+                 "const " +& sid +& "_x" +& to_string(i) +& " = "
+                   +& gate_js(body, expr_start(r) || 0, expr_end(r), span) +& ";",
                "\n")
         // section comment: title + any script
         def title = first_string_in(ctxt, #'art_title, secs)
@@ -280,6 +349,15 @@ define_realizer program_strudeler:
             +& (if title | "// TITLE: " +& title +& "\n" | "")
             +& join(for List (s in scripts): "// SCRIPT:\n" +& script_comment(s) +& "\n", "")
             +& (if bg | "// BG: " +& bg +& "\n" | "")
+        // this section's midimap (if any): its own routes const, activated in
+        // the scene -- so switching sections switches the controller's setup
+        def mm_fms = section_mm_fms(secs)
+        def mm_const:
+          if mm_fms.length() > 0
+          | "const " +& sid +& "_mmRoutes = " +& mm.midimap_routes_object(mm_fms) +& ";"
+          | ""
+        def mm_js:
+          if mm_fms.length() > 0 | "  globalThis._mmActiveRoutes = " +& sid +& "_mmRoutes;\n" | ""
         // the gain knob (starts muted) and the solo scene
         def gain_line = "let " +& sid +& "_g = 0;"
         def bg_js = if bg | "  document.body.style.background = " +& jstr(bg) +& ";\n" | ""
@@ -287,10 +365,11 @@ define_realizer program_strudeler:
         def dance_js = if has_dance(sid) | "  " +& sid +& "_dance().out(o0);\n" | ""
         def scene:
           "const " +& sid +& "_scene = () => {\n" +& mute_all +& "\n"
-            +& bg_js +& dance_js +& "  " +& sid +& "_g = 1;\n};"
+            +& bg_js +& dance_js +& mm_js +& "  " +& sid +& "_g = 1;\n};"
         comment
           +& (if voice_consts == "" | "" | voice_consts +& "\n")
           +& (if raw_consts == "" | "" | raw_consts +& "\n")
+          +& (if mm_const == "" | "" | mm_const +& "\n")
           +& gain_line +& "\n"
           +& scene +& "\n"
 
@@ -299,12 +378,14 @@ define_realizer program_strudeler:
       for List (secs in secs_list):
         def sid = sid_of(secs)
         def [groups, _] = voice_timecats(ctxt, secs)
-        def raws = context_ref_all(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
+        def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
         def names = groups.map(fun (g): sid +& "_" +& g[0])
           ++ (for List (r in raws, i in 0 ..): sid +& "_x" +& to_string(i))
         if names.length() == 0
         | ""
-        | "$: stack(" +& join(names, ", ") +& ").gain(" +& sid +& "_g)"
+        // `.mul(gain(..))`, not `.gain(..)`: multiply each voice's own gain by
+        // the section knob instead of overwriting it, so per-voice levels survive
+        | "$: stack(" +& join(names, ", ") +& ").mul(gain(" +& sid +& "_g))"
     def play_block:
       "// -----------------------------------------------------------\n"
         +& "// PLAY -- every section's $: is live; gains start at 0.\n"
@@ -313,11 +394,16 @@ define_realizer program_strudeler:
         +& join(play_lines.filter(~keep: fun (l): l != ""), "\n")
 
     def scenes_menu:
+      // the first scene starts live so the file plays on load; uncomment
+      // another (and comment this one) to switch
       "// SCENES: uncomment one to switch\n"
-        +& join(for List (s in sids): "// " +& s +& "_scene();", "\n")
+        +& join(for List (s in sids, i in 0 ..):
+                  (if i == 0 | "" | "// ") +& s +& "_scene();",
+                "\n")
 
     strudel_header +& "\n"
       +& (if any_dance | sd.#{hydra-header} +& "\n\n" | "")
+      +& (if midimap_listener == "" | "" | midimap_listener +& "\n")
       +& (if dance_consts == "" | "" | dance_consts +& "\n\n")
       +& join(section_blocks, "\n") +& "\n"
       +& scenes_menu +& "\n\n" +& play_block +& "\n"
