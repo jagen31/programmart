@@ -23,6 +23,7 @@ import:
   programmart/resources open   // art_program, program_pick
   tonart4/main open
   programmart/midimap as mm  // meta helpers to embed a midimap image
+  programmart/keyboard as kb  // meta helper to draw a keymap
   tonart4/lilypond open    // engrave, notes_to_staves, ...
   lib("racket/base.rkt") as rkt
   lib("racket/system.rkt") as sys
@@ -47,9 +48,12 @@ meta:
   // section-relative selectors, by head symbol.  These read *nested* -- a
   // note held inside a `music` embedding counts, since that is how music is
   // organized (see facade's context_ref_all_nested).
+  // only TIMED notes: a note with no interval (e.g. one bound to a key in a
+  // `keymap`) has no place on a staff, and engraving it alone yields a
+  // zero-duration score LilyPond writes no image for
   fun notes_in(ctxt, secs):
     (context_ref_all_nested(ctxt, #'note) ++ context_ref_all_nested(ctxt, #'music_rest))
-      .filter(~keep: fun (e): section_of(e, secs))
+      .filter(~keep: fun (e): expr_interval(e) && section_of(e, secs))
   fun images_in(ctxt, secs):
     // nested, like notes: an `image` held inside a `music` embedding (e.g. a
     // dance converted by arm_diagram_to_image, laid out with the score) counts,
@@ -124,7 +128,8 @@ meta:
         | ~else:       a +& "@linebreak[]\n" +& piece
     if lines == ""
     | ""
-    | "@styled[\"margin:.5em 0 .5em 1.6em;color:#2a2a3a;\"]{@para{" +& lines +& "}}\n"
+    // no colour of its own: script text takes the section's `fg`
+    | "@styled[\"margin:.5em 0 .5em 1.6em;\"]{@para{" +& lines +& "}}\n"
   fun slides_in(ctxt, secs):
     context_ref_all(ctxt, #'slide)
       .filter(~keep: fun (e): section_of(e, secs))
@@ -162,8 +167,8 @@ meta:
       | #false
 
   // a `#lang scribble/base` preamble:
-  //   @bgsection[color]{title}{body} -- a titled block whose HTML carries
-  //     that background colour
+  //   @bgsection[color title #:fg text-color]{body} -- a titled block whose
+  //     HTML carries that background (and, given `#:fg`, text) colour
   //   @slideframe{title}{body} -- a framed, centered slide card (the
   //     pict-framed slide layout, in HTML)
   fun scribble_preamble():
@@ -171,11 +176,12 @@ meta:
       +& "@(define rule-style (make-style \"TonartRule\" (list (attributes (list (cons 'style \"border-top:3px solid #000;margin:.4em 0;\"))))))\n"
       +& "@(define (styled s . body) (nested #:style (style #f (list (attributes (list (cons 'style s))))) body))\n"
       +& "@(define sectitle-style (make-style #f (list (list 'tonart-colored-title 1))))\n"
-      +& "@(define (bgsection color title . body)\n"
-      +& "   (apply styled (string-append \"background-color:\" color \";padding:.5em 1em;margin:.6em 0;border-radius:6px;\")\n"
+      +& "@(define (fg-css fg) (if fg (string-append \"color:\" fg \";\") \"\"))\n"
+      +& "@(define (bgsection color title #:fg [fg #f] . body)\n"
+      +& "   (apply styled (string-append \"background-color:\" color \";\" (fg-css fg) \"padding:.5em 1em;margin:.6em 0;border-radius:6px;\")\n"
       +& "     (if title (cons (paragraph sectitle-style (bold (larger title))) body) body)))\n"
-      +& "@(define (bgsubsection color title . body)\n"
-      +& "   (apply styled (string-append \"background-color:\" color \";padding:.35em 1em;margin:.3em 0 .3em 2.2em;border-radius:6px;border-left:3px solid rgba(0,0,0,.22);\")\n"
+      +& "@(define (bgsubsection color title #:fg [fg #f] . body)\n"
+      +& "   (apply styled (string-append \"background-color:\" color \";\" (fg-css fg) \"padding:.35em 1em;margin:.3em 0 .3em 2.2em;border-radius:6px;border-left:3px solid rgba(0,0,0,.22);\")\n"
       +& "     (if title (cons (paragraph sectitle-style (bold title)) body) body)))\n"
       +& "@(define (slideframe title . body)\n"
       +& "   (styled (string-append \"border:1px solid #888;border-radius:8px;background:#fff;\"\n"
@@ -223,6 +229,7 @@ meta:
     def all_secs:
       def secs = sections_by_index(ctxt)
       if notes_in(ctxt, []).length() > 0 || editor_slides_in(ctxt, []).length() > 0
+           || kb.keymap_png(ctxt, fun (e): section_of(e, []), dir)
       | [[]] ++ secs
       | secs
     // engrave every section's score up front, in ONE parallel batch (each
@@ -253,6 +260,7 @@ meta:
         // fallback); the `@bgsection` below is handed `#f` and omits the heading
         def label = first_string_in(ctxt, #'art_title, secs)
         def color = first_string_in(ctxt, #'bg, secs) || "transparent"
+        def fgc = first_string_in(ctxt, #'fg, secs)
         def imgs = images_in(ctxt, secs)
         // the section's score image (its already-engraved notes), keyed by its
         // `music` embedding's index so it can sit between script blocks the way
@@ -296,7 +304,14 @@ meta:
               def boxes = for List (k in keys): mm.mm_box_tree(ctxt, k, fun (e): section_of(e, secs))
               def png = mm.mm_rasterize(mm.mm_grid_m(boxes, 4), dir, "midimap")
               [[[big], "@image[\"" +& abspath(png) +& "\"]{midimap}\n@linebreak[]\n"]]
-        def all_pieces = script_pieces ++ song_pieces ++ tail_pieces ++ score_piece ++ editor_piece ++ midimap_piece
+        // a keymap in this section -> a picture of the computer keyboard, each
+        // bound key showing its note
+        def keymap_piece:
+          def png = kb.keymap_png(ctxt, fun (e): section_of(e, secs), dir)
+          if png
+          | [[[big], "@image[\"" +& abspath(png) +& "\"]{keymap}\n@linebreak[]\n"]]
+          | []
+        def all_pieces = script_pieces ++ song_pieces ++ tail_pieces ++ score_piece ++ editor_piece ++ midimap_piece ++ keymap_piece
         def tagged = for List (i in 0 .. all_pieces.length()):
           [all_pieces[i][0], i, all_pieces[i][1]]
         def sorted = tagged.sort(fun (a, b):
@@ -305,7 +320,7 @@ meta:
                                    | index_less(b[0], a[0]): #false
                                    | ~else: a[1] < b[1])
         def body = for values(a = "") (t in sorted): a +& t[2]
-        [secs, label, color, body]
+        [secs, label, color, body, fgc]
     // the sections that actually render something of their own
     def nonblank = entries.filter(~keep: fun (e): ! is_blank(e[3]))
     // is `secs` a PROPER prefix of `t` (its section path)?  (compares the
@@ -331,7 +346,9 @@ meta:
         def label = e[1]
         def color = e[2]
         def body = e[3]
-        def title_arg = if label | "\"" +& slit(label) +& "\"" | "#f"
+        def title_arg:
+          (if label | "\"" +& slit(label) +& "\"" | "#f")
+            +& (if e[4] | " #:fg \"" +& slit(e[4]) +& "\"" | "")
         // a nested section (depth >= 2, e.g. a scene inside an act) renders as
         // an indented subsection block
         def sec_fn = if secs.length() >= 2 | "@bgsubsection[\"" | "@bgsection[\""

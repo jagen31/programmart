@@ -14,8 +14,9 @@
 //   - a live gain knob `let <sid>_g = 0`
 //   - a `const <sid>_scene = () => {...}` that mutes every other section
 //     and unmutes this one (and sets the page background to its `bg`)
-//   - a `$:` play line gated on `<sid>_g` via `.mul(gain(<sid>_g))`, which
-//     MULTIPLIES each voice's gain (unset gains just take the knob's value)
+//   - a `$:` play line that is `silence` while `<sid>_g` is 0 (so a muted
+//     section is never scheduled), else scaled by `.mul(gain(<sid>_g))`,
+//     which MULTIPLIES each voice's gain (unset gains just take the knob's value)
 //
 // Notes convert exactly as tonart's `note->timecat`: a note at [s,e] in a
 // section of length L becomes `timecat([s, silence], [e-s, note("..").s(inst)],
@@ -33,6 +34,7 @@
 import:
   programmart open
   tonart4/main open        // note, music, voice, volume, pan, unison, detune, divisions
+  tonart4/strudel open     // music -> timecats; strudel, strudel_suffix, patch
   programmart/midimap as mm  // its meta exports (midimap_router_js, midimap_present) land at phase 1
   meta:
     lib("racket/base.rkt") as rkt
@@ -41,124 +43,36 @@ import:
     lib("programmart/private/strudel-dance.rkt") as sd  // strip + guitarHero JS
 
 export:
-  strudel instrument
+  strudel strudel_suffix instrument patch strudel_sequence
   program_strudeler
 
-// raw strudel dropped into a section's scene; emitted verbatim
-define_object strudel        // strudel "s(\"bd*4\")"
+// play every section ONE AFTER ANOTHER instead of one scene at a time (off
+// unless present).  Put it outside any section, e.g. in `program_strudel`:
+//   strudel_sequence           // defaults: 5 s gap, each section plays twice
+//   strudel_sequence 8         // 8 s gap
+//   strudel_sequence 8 3       // 8 s gap, three plays each
+define_object strudel_sequence
 // `instrument` (the per-voice / whole-music synth marker this realizer reads)
 // is defined in tonart4; it's re-exported here so existing imports keep working.
 // Inject with `rewrite_in_music: instrument "supersaw"` (optionally under `voice@`).
 
 meta:
-  // --- little helpers ------------------------------------------------
-  fun jstr(s):                       // a JS double-quoted string literal
-    "\"" +& s +& "\""
-  // a number as JS: integers stay integers, everything else prints as a
-  // decimal (Strudel has no rationals, so `1/4` must become `0.25`)
-  fun numjs(x):
-    def xf = x * 1.0
-    if math.floor(xf) == xf
-    | to_string(rkt.#{inexact->exact}(xf))
-    | to_string(xf)
-  // the surrounding value of numeric music object `key` for note `n` as a JS
-  // number string, or `dflt` when the note's music body sets none
-  fun surrounding_num(inner, n, key, dflt):
-    def fs = context_ref_surrounding(inner, get_ctxt(n), key)
-    if fs.length() > 0 | numjs(args_of(fs[0])[0].unwrap()) | dflt
-  // "Look mom!" -> "Look_mom"; used to build JS identifiers from section
-  // name segments (non-alphanumeric runs collapse to one underscore)
-  fun sanitize(sym):
-    def s = to_string(sym)
-    def cleaned = rkt.#{regexp-replace*}(rkt.#{regexp}("[^A-Za-z0-9]+"), s, "_")
-    // immutable: Rhombus `==` compares mutable strings by identity, so sid
-    // lookups (has_dance, voice grouping) must compare immutable ids by content
-    rkt.#{string->immutable-string}(if rkt.#{string=?}(cleaned, "") | "x" | cleaned)
   // section path (list of symbols) -> JS id; [] (no section) -> "_main"
   fun sid_of(secs):
     if secs.length() == 0 | "_main" | join(secs.map(sanitize), "_")
-  // a note's voice as a JS id suffix; no voice -> "voice"
-  fun voice_id(n):
-    def c = context_ref(get_ctxt(n), #'voice)
-    if c && args_of(c).length() > 0 | sanitize(args_of(c)[0].unwrap()) | "voice"
-
-  // --- per-note -> strudel timecat fragment -------------------------
-  fun acc_str(a):
-    cond
-    | a == 0: "" | a == 1: "#" | a == -1: "b" | a == 2: "x" | a == -2: "bb"
-    | a == 3: "###" | a == -3: "bbb" | a == 4: "####" | a == -4: "bbbb"
-    | ~else: ""
-  fun note_pitch(n):
-    def p = to_string(args_of(n)[0].unwrap())
-    def a = args_of(n)[1].unwrap()
-    def o = args_of(n)[2].unwrap()
-    p +& acc_str(a) +& to_string(o)
-  // one timecat string for `n`, placed at [offset+start, offset+end] within a
-  // section of total length `section_len`.  `inner` is the note's `music`
-  // body -- where `instrument` / `volume` / `pan` / `unison` / `detune` are
-  // looked up (a surrounding lookup, so a voice-scoped marker only reaches its
-  // voice's notes), each falling back to a default when the note sets none.
-  fun note_timecat(n, offset, section_len, inner):
-    def start = offset + (expr_start(n) || 0)
-    def e0 = expr_end(n)
-    def end = offset + (if e0 | e0 | (expr_start(n) || 0))
-    def insts = context_ref_surrounding(inner, get_ctxt(n), #'instrument)
-    def inst = if insts.length() > 0 | to_string(args_of(insts[0])[0].unwrap()) | "square"
-    // synth-voice effects, each from its own music object or a default; gain is
-    // an interpretation of `volume`
-    def pan_js = surrounding_num(inner, n, #'pan, "0.4")
-    def uni_js = surrounding_num(inner, n, #'unison, "5")
-    def det_js = surrounding_num(inner, n, #'detune, "0.1")
-    def vol_js = surrounding_num(inner, n, #'volume, "0.6")
-    def fx = ".pan(" +& pan_js +& ").unison(" +& uni_js +& ").detune(" +& det_js +& ").gain(" +& vol_js +& ")"
-    def lead = if start == 0 | "" | "[" +& numjs(start) +& ", silence], "
-    def tail = if end == section_len | "" | ", [" +& numjs(section_len - end) +& ", silence]"
-    "timecat(" +& lead +& "[" +& numjs(end - start) +& ", note(" +& jstr(note_pitch(n))
-      +& ").s(" +& jstr(inst) +& ")" +& fx +& "]" +& tail +& ")"
 
   // --- per-section music ------------------------------------------
   fun musics_in_sec(ctxt, secs):
     context_ref_all(ctxt, #'music).filter(~keep: fun (m): section_of(m, secs))
-  fun notes_of(m):
-    embed_items(m).filter(~keep: fun (e): head_of(e) == #'note)
-  // a music block's length: its last timed event's end (notes + rests), >= 1
-  fun block_len(m):
-    def timed = embed_items(m).filter(~keep: fun (e): head_of(e) == #'note || head_of(e) == #'music_rest)
-    def mx = for values(mx = 0) (e in timed):
-               def en = expr_end(e)
-               if en && en > mx | en | mx
-    if mx == 0 | 1 | mx
   // section's non-empty music blocks
   fun blocks_in_sec(ctxt, secs):
     musics_in_sec(ctxt, secs).filter(~keep: fun (m): notes_of(m).length() > 0)
-  // [ [voice_str, [timecat, ...]], ... ] in first-appearance order, plus the
-  // section's total length -- blocks concatenate along time (offset advances)
-  fun voice_timecats(ctxt, secs, len = #false):
-    def blocks = blocks_in_sec(ctxt, secs)
-    def total0 = for values(s = 0) (m in blocks): s + block_len(m)
-    def total = len || (if total0 == 0 | 1 | total0)
-    // fold blocks, threading the time offset in a single [offset, groups]
-    // accumulator; `groups` is the voice -> tcs pairs in appearance order
-    def st:
-      for values(st = [0, []]) (m in blocks):
-        def offset = st[0]
-        def acc = st[1]
-        def inner = embed_items(m)
-        def acc2:
-          for values(acc = acc) (n in notes_of(m)):
-            def v = voice_id(n)
-            def tc = note_timecat(n, offset, total, inner)
-            if acc.filter(~keep: fun (g): g[0] == v).length() > 0
-            | acc.map(fun (g): if g[0] == v | [v, g[1] ++ [tc]] | g)
-            | acc ++ [[v, [tc]]]
-        [offset + block_len(m), acc2]
-    [st[1], total]
-
-  // notes' total length in a section (>= 1), ignoring any strudel windows
+  fun voice_timecats(ctxt, secs, len = #false, sid = "_main"):
+    music_voice_timecats(blocks_in_sec(ctxt, secs), len, sid)
+  fun section_keys(ctxt, secs):
+    music_keys(blocks_in_sec(ctxt, secs))
   fun notes_total(ctxt, secs):
-    def blocks = blocks_in_sec(ctxt, secs)
-    def t0 = for values(s = 0) (m in blocks): s + block_len(m)
-    if t0 == 0 | 1 | t0
+    music_len(blocks_in_sec(ctxt, secs))
 
   // gate a raw strudel pattern to its interval [s, e) within a `span`-cycle
   // section loop: mask with a one-cycle boolean (0 before the window, 1 across
@@ -196,14 +110,59 @@ meta:
         | ~else: acc
     join(lines, "\n")
 
+  // tempo: one cycle is one beat, so `tempo N` (tonart4) is `setcpm(N)`.
+  // A `tempo` outside any section sets the file's (default 120); every
+  // section's `_scene()` sets its own `tempo`, or the program's, so switching
+  // scenes switches tempo (and switching back restores it).
+  fun tempo_of(e): numjs(args_of(e)[0].unwrap())
+  fun program_cpm(ctxt):
+    def ts = context_ref_all_nested(ctxt, #'tempo).filter(~keep: fun (e): section_of(e, []))
+    if ts.length() > 0 | tempo_of(ts[0]) | "120"
+  fun section_cpm(ctxt, secs):
+    def ts = context_ref_all_nested(ctxt, #'tempo).filter(~keep: fun (e): section_of(e, secs))
+      .sort(fun (a, b): (expr_start(a) || 0) < (expr_start(b) || 0))
+    if ts.length() > 0 | tempo_of(ts[0]) | #false
+  // a TEMPO TIMELINE: tempos placed in time (`at [interval 0 24]: tempo 120`,
+  // `at [interval 24 72]: tempo 100`).  A section's own, else the program's
+  // (those outside any section) -- sorted by start.  Strudel's scheduler sets
+  // the global clock from any triggered hap carrying `cps`, so the timeline
+  // plays as a silent pattern of `cps(..)` haps, one per change, looping with
+  // the section.  It's gated on the section's knob in the play line, so a
+  // muted section's tempo track can't move the clock.
+  fun timed_tempos(ctxt, secs):
+    context_ref_all_nested(ctxt, #'tempo)
+      .filter(~keep: fun (e): section_of(e, secs) && expr_end(e))
+      .sort(fun (a, b): expr_start(a) < expr_start(b))
+  fun tempo_timeline(ctxt, secs):
+    def own = timed_tempos(ctxt, secs)
+    if own.length() > 0 | own | timed_tempos(ctxt, [])
+  fun timeline_end(tl):
+    for values(mx = 0) (t in tl): if expr_end(t) > mx | expr_end(t) | mx
+  // `const <sid>_tempo = timecat(...)...` for a section, or "" with no timeline.
+  // Each tempo holds from its start until the next one starts (gaps hold the
+  // previous tempo; the clock only changes on a hap).
+  fun tempo_const(sid, tl, span):
+    if tl.length() == 0
+    | ""
+    | block:
+        def first = expr_start(tl[0])
+        def pieces:
+          for List (t in tl, i in 0 ..):
+            def st = expr_start(t)
+            def nx = if i + 1 < tl.length() | expr_start(tl[i + 1]) | span
+            "[" +& numjs(nx - st) +& ", cps(" +& numjs(args_of(t)[0].unwrap() / 60.0) +& ")]"
+        def lead = if first > 0 | ["[" +& numjs(first) +& ", silence]"] | []
+        "const " +& sid +& "_tempo = timecat(" +& join(lead ++ pieces, ", ")
+          +& ").slow(" +& numjs(span) +& ").gain(0);"
+
   // strudel file header: init + tempo + a couple of sample banks
-  def strudel_header:
+  fun strudel_header(cpm):
     "// =====================================================================\n"
       +& "// auto-generated by program_strudel (programmart)\n"
       +& "// each section -> per-voice `stack().slow()` consts + a gain-gated\n"
       +& "// `$:` play line + a `_scene()` that solos it.  edit any `*_g` to mix.\n"
       +& "// =====================================================================\n\n"
-      +& "setcpm(120);\n\n"
+      +& "setcpm(" +& cpm +& ");\n\n"
       +& "samples('github:tidalcycles/dirt-samples');\n"
 
 // --- dance: poses in a section's music -> a guitarHero strip + `_dance()` ---
@@ -246,7 +205,12 @@ meta:
         // the music so it plays once, aligned, without drifting
         def dance_len = for values(mx = 0) (p in poses): if p[5] > mx | p[5] | mx
         def own = if dance_len > max_start | dance_len | max_start + 1
-        def total = if own < music_total | own | music_total
+        // ... but only a GENUINELY short dance (one that repeats at least twice
+        // over the music) loops on its own; a dance that merely ends a little
+        // before the music -- e.g. a retrograde, which moves the final pose to
+        // the front -- is the section's dance and must ride the music's loop,
+        // or it drifts by the gap on every pass
+        def total = if own * 2 <= music_total | own | music_total
         // one dancer (strip row) per voice; each carries its own poses as
         // frames [start, dur, l, r, face] (dur to the next pose in that voice)
         def voices = distinct(poses.map(fun (p): p[4]))
@@ -304,8 +268,34 @@ define_realizer program_strudeler:
         def [_groups, total] = voice_timecats(ctxt, secs)
         [sid, section_dance_const(ctxt, secs, sid, total)]
     def any_dance = dance_by_sid.filter(~keep: fun (p): p[1]).length() > 0
+    // a section `bg` paints hydra's o0 (under any dance), so it needs hydra too
+    def any_bg = secs_list.filter(~keep: fun (secs): first_string_in(ctxt, #'bg, secs)).length() > 0
+    def any_hydra = any_dance || any_bg
     def dance_consts = join(dance_by_sid.filter(~keep: fun (p): p[1]).map(fun (p): p[1]), "\n\n")
     fun has_dance(sid): dance_by_sid.filter(~keep: fun (p): p[0] == sid && p[1]).length() > 0
+
+    // a section's loop length in beats: the notes' span, stretched to cover
+    // any interval-placed strudel window (so windowed patterns gate in sync)
+    // and any tempo timeline
+    fun section_span(secs):
+      def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
+      def max_raw_end:
+        for values(mx = 0) (r in raws):
+          def e = expr_end(r)
+          if e && e > mx | e | mx
+      def note_len = notes_total(ctxt, secs)
+      def tl = tempo_timeline(ctxt, secs)
+      def span0 = if max_raw_end > note_len | max_raw_end | note_len
+      if timeline_end(tl) > span0 | timeline_end(tl) | span0
+
+    // `strudel_sequence [gap-seconds [plays]]` -> [gap, plays], or #false (off)
+    def sequence:
+      def fs = context_ref_all_nested(ctxt, #'strudel_sequence)
+      if fs.length() == 0
+      | #false
+      | block:
+          def a = args_of(fs[0]).map(fun (x): x.unwrap())
+          [if a.length() > 0 | a[0] | 5, if a.length() > 1 | a[1] | 2]
 
     def section_blocks:
       for List (secs in secs_list):
@@ -314,13 +304,15 @@ define_realizer program_strudeler:
         def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
         // section loop length: the notes' span, stretched to cover any
         // interval-placed strudel window so windowed patterns gate in sync
-        def max_raw_end:
-          for values(mx = 0) (r in raws):
-            def e = expr_end(r)
-            if e && e > mx | e | mx
-        def note_len = notes_total(ctxt, secs)
-        def span = if max_raw_end > note_len | max_raw_end | note_len
-        def [groups, total] = voice_timecats(ctxt, secs, span)
+        def tl = tempo_timeline(ctxt, secs)
+        // the loop also covers the tempo timeline
+        def span = section_span(secs)
+        def [groups, total] = voice_timecats(ctxt, secs, span, sid)
+        // one live-editable `let` per key this section's degrees use
+        def key_lets:
+          join(for List (k in section_keys(ctxt, secs)):
+                 "let " +& key_ref(sid, k) +& " = " +& jstr(k) +& ";",
+               "\n")
         // one cycle per interval unit: tonart4's musicxml_to_tonart already emits
         // beats, so DON'T divide by `divisions` here (that double-counts and plays
         // the section `divisions`x too fast)
@@ -331,7 +323,7 @@ define_realizer program_strudeler:
                  def v = g[0]
                  def tcs = g[1]
                  "const " +& sid +& "_" +& v +& " = stack(\n  " +& join(tcs, ",\n  ")
-                   +& ").slow(" +& numjs(slow) +& ");",
+                   +& ").slow(" +& numjs(slow) +& ")" +& g[2] +& ";",
                "\n")
         def raw_consts:
           join(for List (r in raws, i in 0 ..):
@@ -360,17 +352,41 @@ define_realizer program_strudeler:
           if mm_fms.length() > 0 | "  globalThis._mmActiveRoutes = " +& sid +& "_mmRoutes;\n" | ""
         // the gain knob (starts muted) and the solo scene
         def gain_line = "let " +& sid +& "_g = 0;"
-        def bg_js = if bg | "  document.body.style.background = " +& jstr(bg) +& ";\n" | ""
-        // a dance section pipes its scrolling pose-strip to hydra's o0
-        def dance_js = if has_dance(sid) | "  " +& sid +& "_dance().out(o0);\n" | ""
+        // hydra's o0 is the backdrop: the section's `bg` colour, with a dance
+        // section's scrolling pose-strip over it; a section with neither
+        // clears o0 to transparent so a previous scene's colour doesn't linger
+        // resolved through racket's color-database<%> at realize time
+        def bg_rgb = if bg | sd.#{bg-solid-js}(bg) | ""
+        def dance_js:
+          cond
+          | has_dance(sid):
+              "  " +& sid +& "_dance({ timeFn" +& (if bg | ", bg: " +& bg_rgb | "") +& " }).out(o0);\n"
+          | bg: "  " +& bg_rgb +& ".out(o0);\n"
+          | any_hydra: "  solid(0, 0, 0, 0).out(o0);\n"
+          | ~else: ""
+        def cpm_js = "  setcpm(" +& (section_cpm(ctxt, secs) || program_cpm(ctxt)) +& ");\n"
+        // the section's title, bottom-right, in its `fg` (colour-database)
+        // colour, white by default; a title-less section clears it
+        def fg = first_string_in(ctxt, #'fg, secs)
+        def title_js:
+          "  _pieceTitle(" +& sd.#{js-sq}(title || "") +& ", "
+            +& sd.#{js-sq}(if fg | sd.#{css-rgb}(fg) | "white") +& ");\n"
+        // everything a section SHOWS (backdrop / dance, title, midimap
+        // routes).  `timeFn` (optional) is the dance's clock in the section's
+        // beats; the sequence passes one counting from the section's start.
+        def visual:
+          "const " +& sid +& "_visual = (timeFn) => {\n" +& dance_js +& title_js +& mm_js +& "};"
         def scene:
           "const " +& sid +& "_scene = () => {\n" +& mute_all +& "\n"
-            +& bg_js +& dance_js +& mm_js +& "  " +& sid +& "_g = 1;\n};"
+            +& cpm_js +& "  " +& sid +& "_visual();\n  " +& sid +& "_g = 1;\n};"
         comment
+          +& (if key_lets == "" | "" | key_lets +& "\n")
           +& (if voice_consts == "" | "" | voice_consts +& "\n")
           +& (if raw_consts == "" | "" | raw_consts +& "\n")
+          +& (if tl.length() == 0 | "" | tempo_const(sid, tl, span) +& "\n")
           +& (if mm_const == "" | "" | mm_const +& "\n")
           +& gain_line +& "\n"
+          +& visual +& "\n"
           +& scene +& "\n"
 
     // PLAY: one gain-gated `$:` per section, stacking its voices + raw embeds
@@ -381,29 +397,99 @@ define_realizer program_strudeler:
         def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
         def names = groups.map(fun (g): sid +& "_" +& g[0])
           ++ (for List (r in raws, i in 0 ..): sid +& "_x" +& to_string(i))
+          // the tempo track only runs in the live section (see tempo_timeline)
+          ++ (if tempo_timeline(ctxt, secs).length() > 0
+              | ["(" +& sid +& "_g ? " +& sid +& "_tempo : silence)"]
+              | [])
         if names.length() == 0
         | ""
+        // gated at EVAL time: a muted section is `silence`, so the scheduler
+        // never queries it or spins up its voices -- only the live section
+        // (or any you've mixed in by setting its `_g`) costs anything.
         // `.mul(gain(..))`, not `.gain(..)`: multiply each voice's own gain by
         // the section knob instead of overwriting it, so per-voice levels survive
-        | "$: stack(" +& join(names, ", ") +& ").mul(gain(" +& sid +& "_g))"
+        | "$: " +& sid +& "_g ? stack(" +& join(names, ", ") +& ").mul(gain(" +& sid +& "_g)) : silence"
     def play_block:
       "// -----------------------------------------------------------\n"
-        +& "// PLAY -- every section's $: is live; gains start at 0.\n"
+        +& "// PLAY -- only sections with a nonzero `_g` play (the rest are silence,\n"
+        +& "// costing nothing); a `_scene()` sets the gains -- re-evaluate to switch.\n"
         +& "// call `<section>_scene()` to solo a section.\n"
         +& "// -----------------------------------------------------------\n"
         +& join(play_lines.filter(~keep: fun (l): l != ""), "\n")
 
     def scenes_menu:
       // the first scene starts live so the file plays on load; uncomment
-      // another (and comment this one) to switch
+      // another (and comment this one) to switch.  In sequence mode they're
+      // all commented: the sequence drives the visuals itself.
       "// SCENES: uncomment one to switch\n"
         +& join(for List (s in sids, i in 0 ..):
-                  (if i == 0 | "" | "// ") +& s +& "_scene();",
+                  (if i == 0 && !sequence | "" | "// ") +& s +& "_scene();",
                 "\n")
 
-    strudel_header +& "\n"
-      +& (if any_dance | sd.#{hydra-header} +& "\n\n" | "")
+    // SEQUENCE: one cycle = one second (setcpm(60)); each section's stack is
+    // sped up by its tempo/60, shifted to its start, and windowed to `plays`
+    // passes; the next starts on a whole second >= `gap` s later.  A silent cue
+    // track calls each section's `_visual` as it starts (delayed to the audio
+    // deadline).  The whole thing loops.  Everything is anchored to the next
+    // whole second after evaluation, so re-evaluating restarts from the top.
+    fun sequence_block():
+      def [gap, plays] = sequence
+      def values(entries, period):
+        for values(acc = [], t = 0) (secs in secs_list):
+          def sid = sid_of(secs)
+          def [groups, _] = voice_timecats(ctxt, secs)
+          def raws = context_ref_all_nested(ctxt, #'strudel).filter(~keep: fun (e): section_of(e, secs))
+          def names = groups.map(fun (g): sid +& "_" +& g[0])
+            ++ (for List (r in raws, i in 0 ..): sid +& "_x" +& to_string(i))
+          if names.length() == 0
+          | values(acc, t)
+          | block:
+              def cpm = rkt.#{string->number}(section_cpm(ctxt, secs) || program_cpm(ctxt))
+              def k = cpm / 60.0
+              def dur = plays * section_span(secs) / k
+              values(acc ++ [[sid, names, t, dur, k]],
+                     rkt.#{exact->inexact}(rkt.#{ceiling}(t + dur + gap)))
+      // the whole sequence loops every `period` seconds (the last section's
+      // end + the gap, so the seam is an ordinary gap); `_seqT()` is the time
+      // within the loop
+      def T = if period > 0 | period | 1
+      "// -----------------------------------------------------------\n"
+        +& "// SEQUENCE -- every section in order, " +& numjs(plays) +& " plays each, "
+        +& numjs(gap) +& "s apart,\n"
+        +& "// looping every " +& numjs(T) +& "s.  one cycle = one second.  re-evaluate to start over.\n"
+        +& "// -----------------------------------------------------------\n"
+        +& "setcpm(60);\n"
+        +& "const _seqPeriod = " +& numjs(T) +& ";\n"
+        +& "const _seq0 = (typeof getTime === 'function') ? Math.ceil(getTime()) : 0;\n"
+        +& "// seconds into the current pass of the loop\n"
+        +& "const _seqT = (c) => (((c - _seq0) % _seqPeriod) + _seqPeriod) % _seqPeriod;\n"
+        +& "// pat, but only the haps that START in [a, b) -- and not even queried outside it\n"
+        +& "const _seqWindow = (pat, a, b) => new Pattern((st) =>\n"
+        +& "  (st.span.end.valueOf() <= a || st.span.begin.valueOf() >= b) ? []\n"
+        +& "    : pat.query(st).filter((h) => h.whole && h.whole.begin.valueOf() >= a && h.whole.begin.valueOf() < b));\n"
+        +& "// one pass (laid out from 0) -> looped every period, from the anchor\n"
+        +& "const _seqLoop = (pat) => pat.ribbon(0, _seqPeriod).late(_seq0);\n"
+        +& "const _seqCues = {};\n"
+        +& join(for List (e in entries):
+                  def [sid, _, t, dur, k] = e
+                  "_seqCues[" +& numjs(t) +& "] = () => " +& sid +& "_visual(() => (_seqT(getTime()) - "
+                    +& numjs(t) +& ") * " +& numjs(k) +& ");  // "
+                    +& numjs(t) +& "s - " +& numjs(t + dur) +& "s",
+                "\n") +& "\n"
+        +& "$: pure(0).onTrigger((hap, now, cps, t) => {\n"
+        +& "  const f = _seqCues[Math.round(_seqT(hap.whole.begin.valueOf()))];\n"
+        +& "  if (f) setTimeout(f, Math.max(0, (t - now) * 1000));\n"
+        +& "})\n"
+        +& join(for List (e in entries):
+                  def [sid, names, t, dur, k] = e
+                  "$: _seqLoop(_seqWindow(stack(" +& join(names, ", ") +& ").fast(" +& numjs(k)
+                    +& ").late(" +& numjs(t) +& "), " +& numjs(t) +& ", " +& numjs(t + dur) +& "))",
+                "\n")
+
+    strudel_header(program_cpm(ctxt)) +& "\n"
+      +& (if any_hydra | sd.#{hydra-header} +& "\n\n" | "")
+      +& sd.#{title-overlay-js} +& "\n\n"
       +& (if midimap_listener == "" | "" | midimap_listener +& "\n")
       +& (if dance_consts == "" | "" | dance_consts +& "\n\n")
       +& join(section_blocks, "\n") +& "\n"
-      +& scenes_menu +& "\n\n" +& play_block +& "\n"
+      +& scenes_menu +& "\n\n" +& (if sequence | sequence_block() | play_block) +& "\n"

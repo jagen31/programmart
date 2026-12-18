@@ -27,6 +27,7 @@
 import:
   programmart open
   tonart4/main open        // rs_render, tone, ...
+  programmart/keyboard as kb   // keymap_data_in: a section's `keys` item
   meta:
     lib("racket/base.rkt") as mrkt
     lib("programmart/private/chuck-emit.rkt") as cm   // shared tone+midi chuck emit
@@ -104,15 +105,34 @@ meta:
   // ChucK VM at play time) instead of an rsound thunk (synthesized to a WAV).
   fun performer_timeline(ctxt, ~chuck = #false):
     def sr = 44100.0
-    // seconds per interval unit: one unit is a quarter, ~120 bpm
-    def spu = 0.5
+    // seconds per interval unit (a quarter), from `tempo bpm`: the section's
+    // own earliest tempo, else the program's, else 120 bpm -- so playback
+    // follows the score instead of always running at 120
+    fun tempo_spu(ts):
+      if ts.length() > 0
+      | block:
+          def t0 = ts.sort(fun (a, b): (expr_start(a) || 0) < (expr_start(b) || 0))[0]
+          60.0 / args_of(t0)[0].unwrap()
+      | #false
+    def program_spu = tempo_spu(context_ref_all_nested(ctxt, #'tempo)) || 0.5
     // a lexical context for generated literals (so string/number literals
     // resolve `#%literal` in the module the timeline is spliced into);
     // borrow it from any form in scope
     def ctx0 = head_id_of(ctxt[0])
     fun str(s): Syntax.make(s, ctx0)
-    def events = for values(acc = []) (secs in sections_by_index(ctxt)):
-      def label = first_string_in(ctxt, #'art_title, secs) || sec_label(secs)
+    // the sections in order, plus the "no section" group ([]) first when a
+    // keymap sits outside every section, so a bare keymap program still
+    // performs
+    def perf_secs:
+      if kb.keymap_data_in(ctxt, fun (e): section_of(e, []))
+      | [[]] ++ sections_by_index(ctxt)
+      | sections_by_index(ctxt)
+    def events = for values(acc = []) (secs in perf_secs):
+      def spu:
+        tempo_spu(context_ref_all_nested(ctxt, #'tempo).filter(~keep: fun (e): section_of(e, secs)))
+          || program_spu
+      def label = first_string_in(ctxt, #'art_title, secs)
+                    || (if secs == [] | program_name(ctxt) || "" | sec_label(secs))
       def mark = 'PairList("mark", $(str(label)))'
       // one script block -> its speak/direct events, in line order
       fun script_events(sc):
@@ -249,7 +269,11 @@ meta:
       // registrations show when its item is performed
       def sec_key = join(secs.map(fun (s): to_string(s)), " / ")
       def midimap_evs = if mm_stops.length() > 0 | ['PairList("midimap", $(str(sec_key)))'] | []
-      acc ++ [mark] ++ midimap_evs ++ body_evs
+      // a section with a `keymap` gets a `keys` item: performing it opens the
+      // keyboard player on this section's map and holds until it is closed
+      def keys_data = kb.keymap_data_in(ctxt, fun (e): section_of(e, secs))
+      def keys_evs = if keys_data | ['PairList("keys", $(str(keys_data)))'] | []
+      acc ++ [mark] ++ midimap_evs ++ keys_evs ++ body_evs
     let [ev, ...] = events
     'PairList($ev, ...)'
 

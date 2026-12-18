@@ -23,7 +23,8 @@
          racket/string)
 
 (provide display-list->bitmap
-         display-list->png)
+         display-list->png
+         ->color)   ; "#rrggbb" / "#rgb" / a color-database<%> name -> color% (or #f)
 
 ;; ---------------------------------------------------------------------------
 ;; fonts and colours

@@ -10,6 +10,7 @@
 //   art_title "..."       an object: a section's printed title
 //   hymn_number n         an object: a hymn by its number in the hymnal
 //   bg "color"            an object: a section's background colour
+//   fg "color"            an object: a section's text colour
 //   program_title "..."   an object: the whole program's title
 //   piece <id>            an object: a named piece
 //   program_html          a realizer: render the program as an HTML page
@@ -22,7 +23,7 @@ import:
 
 export:
   section
-  art_title text hymn_number bg program_title piece slideshow
+  art_title text hymn_number bg fg program_title piece slideshow
   program_html program_text
   art_program pick_program rewrite_in_program
   meta:
@@ -85,6 +86,7 @@ define_object art_title      // art_title "Prelude"  (a section heading)
 define_object text           // text "..."  (a line of body prose)
 define_object hymn_number    // hymn_number 3
 define_object bg             // bg "goldenrod"
+define_object fg             // fg "white"  (a section's text colour)
 define_object program_title  // program_title "PL Songbook"
 define_object piece          // piece some-id
 define_object slideshow      // slideshow  -- opt a section's images INTO a
@@ -176,11 +178,13 @@ define_realizer program_html:
       for values(acc = "") (secs in sections_in_order(ctxt)):
         def label = first_string_in(ctxt, #'art_title, secs) || sec_label(secs)
         def color = first_string_in(ctxt, #'bg, secs) || "transparent"
+        def fgc = first_string_in(ctxt, #'fg, secs)
         def hymn_items:
           for values(s = "") (h in hymns_in(ctxt, secs)):
             s +& "<li>Hymn " +& to_string(args_of(h)[0].unwrap()) +& "</li>"
         acc
-          +& "  <section style=\"background: " +& color +& "; padding: 1em; margin: .5em 0;\">\n"
+          +& "  <section style=\"background: " +& color +& ";"
+          +& (if fgc | " color: " +& fgc +& ";" | "") +& " padding: 1em; margin: .5em 0;\">\n"
           +& "    <h2>" +& label +& "</h2>\n"
           +& (if hymn_items == "" | "" | "    <ul>" +& hymn_items +& "</ul>\n")
           +& "  </section>\n"

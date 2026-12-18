@@ -14,11 +14,14 @@
 (require racket/list racket/match racket/string racket/format racket/math
          racket/file
          (prefix-in im: 2htdp/image)
-         (only-in (lib "danceart/private/dance-draw.rkt") make-dancer))
+         (only-in (lib "danceart/private/dance-draw.rkt") make-dancer)
+         (only-in racket/class send)
+         (only-in "dl-draw.rkt" ->color))
 
 (provide POSE-SIZE render-section-strip! render-dance-png!
          num->js pose-tag dance-call-js hydra-header file-hash
-         strudel-public-img-dir publish-strip!)
+         strudel-public-img-dir publish-strip! bg-solid-js
+         css-rgb js-sq title-overlay-js)
 
 ;; a short content hash of a file, for cache-busting the emitted image URL: the
 ;; browser caches by URL, so a changed strip needs a changed `?v=` or a reload
@@ -54,7 +57,11 @@
            (make-directory* dir)
            (let-values ([(_base name _dir?) (split-path disk-path)])
              (define dest (build-path dir name))
-             (copy-file disk-path dest #t)
+             ;; delete first: on a case-insensitive disk, overwriting
+             ;; `arm-strip-A.png` with `arm-strip-a.png` keeps the OLD name,
+             ;; and vite serves public/ case-sensitively -> /img/arm-strip-a.png 404s
+             (when (file-exists? dest) (delete-file dest))
+             (copy-file disk-path dest)
              dest)))))
 
 ;; --- pose / strip images -------------------------------------------------
@@ -247,3 +254,58 @@ window.guitarHero = function guitarHero(opts) {
 };
 HYDRA
 )
+
+;; a section `bg` as hydra source JS: `solid(r, g, b)` in 0..1.  The colour is
+;; resolved HERE, through racket's color-database<%> (or "#rrggbb" / "#rgb"),
+;; the same way the slide renderers resolve it -- never handed to the browser
+;; as a CSS name.  An unknown name is an error, not a silent white/black.
+(define (bg-solid-js name)
+  (define c (->color name))
+  (unless c
+    (error 'program_strudeler "bg: unknown colour ~s (not in the-color-database, and not #rrggbb)" name))
+  (define (ch v) (num->js (/ (round (* 1000 (/ v 255.0))) 1000.0)))
+  (format "solid(~a, ~a, ~a)" (ch (send c red)) (ch (send c green)) (ch (send c blue))))
+
+;; a color-database name (or #rrggbb) -> a CSS "rgb(r, g, b)" string, for DOM
+;; styling (the title overlay's `fg`).  Unknown names are an error, as for bg.
+(define (css-rgb name)
+  (define c (->color name))
+  (unless c
+    (error 'program_strudeler "fg: unknown colour ~s (not in the-color-database, and not #rrggbb)" name))
+  (format "rgb(~a, ~a, ~a)" (send c red) (send c green) (send c blue)))
+
+;; a JS SINGLE-quoted string literal.  Single, because Strudel's transpiler turns
+;; every double-quoted string into a mini-notation Pattern.
+(define (js-sq s)
+  (string-append
+   "'"
+   (apply string-append
+          (for/list ([ch (in-string s)])
+            (case ch
+              [(#\\) "\\\\"] [(#\') "\\'"] [(#\newline) "\\n"] [(#\return) ""]
+              [else (string ch)])))
+   "'"))
+
+;; emitted once: `_pieceTitle(text, css-colour)` puts the live section's title
+;; in a fixed overlay in the bottom-right corner (an empty text hides it).
+(define title-overlay-js #<<JS
+// the live section's title, bottom-right; each `_scene()` sets it.
+window._pieceTitle = (text, color) => {
+  let d = document.getElementById('programmart-piece-title');
+  if (!d) {
+    d = document.createElement('div');
+    d.id = 'programmart-piece-title';
+    Object.assign(d.style, {
+      position: 'fixed', right: '1.2em', bottom: '1em', zIndex: '1000',
+      pointerEvents: 'none', maxWidth: '45vw', textAlign: 'right',
+      font: '600 28px system-ui, sans-serif',
+      textShadow: '0 1px 6px rgba(0, 0, 0, 0.85)',
+    });
+    document.body.appendChild(d);
+  }
+  d.textContent = text;
+  d.style.color = color;
+  d.style.display = text ? '' : 'none';
+};
+JS
+  )

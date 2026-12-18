@@ -1,0 +1,175 @@
+#lang rhombus/and_meta
+
+// =====================================================================
+// programmart -- play an organ (or any MIDI instrument) from the computer
+// keyboard.
+//
+// A `keymap` binds computer keys (`kb_key "a"`) to music.  Whatever is on a
+// key is what pressing it does:
+//   notes / midi       sound while the key is held (note-on down, note-off up)
+//   full_midi          sent on press (a registration, once rewritten)
+// A note's manual comes from context: the nearest surrounding `manual` (or
+// `channel`), as everywhere else.
+//
+//   define_art my_keys:
+//     bethesda
+//     keymap:
+//       manual Sw
+//       at [kb_key "a"]: note c 0 4
+//       at [kb_key "s"]: note d 0 4
+//       at [kb_key "1"]: grand_choeur
+//     rewrite_in_keymap: interpret_registration; registration_to_midi 8
+//
+//   realize keyboard_player: my_keys      // opens the player window
+//
+// Key names: the character the key types ("a", ";", and with shift "Z", "<")
+// or the key's name ("f1", "left").
+// Esc (unless mapped) = all notes off.
+// =====================================================================
+
+import:
+  facade open
+  tonart4/main open        // note, midi, full_midi, embed_items, rewrite_in
+  lib("programmart/private/keyboard-window.rkt") as kbw
+  meta:
+    lib("racket/base.rkt") as rkt
+    lib("programmart/private/keyboard-draw.rkt") as kbd   // keymap -> PNG (scribble)
+
+export:
+  keymap kb_key rewrite_in_keymap keyboard_player keymap_data
+  open_keyboard
+  meta:
+    keymap_png      // used by program_scribbler to draw a section's keymap
+    keymap_data_in  // used by program_performer for a section's `keys` item
+
+// keymap: a block of key -> music bindings
+define_embedding keymap:
+  fun (expr): rewrite(body_of(expr))
+
+// kb_key: a computer key (`key` is tonart4's musical key).  An item with no
+// kb_key (a `manual` over the whole map) surrounds every key.
+define_coordinate kb_key:
+  merge: fun (l, r, _l, _r, _c): (r || l)
+  within: fun (l, r, _l, _r, _c): kname(args_of(l)[0]) == kname(args_of(r)[0])
+
+meta:
+  fun kname(a): to_string(a.unwrap())
+
+// run rewriters inside a keymap (interpret_registration, registration_to_midi).
+// Like rewrite_in_midimap, the items see the keymap's own placement while the
+// rewriters run, so registrations resolve against that section's organ.
+define_mapping_rewriter rewrite_in_keymap over keymap:
+  fun (stx, m):
+    def place = remove_from_ctxt(get_ctxt(m), #'art_id)
+    def items:
+      embed_items(m).map(fun (e):
+                           set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
+    def [it, ...] = rewrite_in(items, body_of(stx))
+    [set_ctxt('keymap: $it ; ...', get_ctxt(m))]
+
+// ---------------------------------------------------------------------
+// keyboard_player: realize the map into the data the window plays from:
+//   (keyboard TITLE OUT-PORT ((key ((midi chan vel) ...) ((status d1 d2) ...)) ...))
+// ---------------------------------------------------------------------
+meta:
+  fun pitch_semis(p):
+    match p
+    | #'c: 0 | #'d: 2 | #'e: 4 | #'f: 5 | #'g: 7 | #'a: 9 | #'b: 11
+    | ~else: 0
+  fun first_arg(e): args_of(e)[0].unwrap()
+  fun note_num(n):
+    def a = args_of(n)
+    12 * (a[2].unwrap() + 1) + pitch_semis(a[0].unwrap()) + a[1].unwrap()
+  fun rl(l :: List): rkt.#{list}(& l)
+
+  // the map as Racket data; `keep` picks which keymap items count (e.g. one
+  // section's, for the scribble realizer)
+  fun keyboard_list(ctxt, keep):
+    // every item of every keymap, seeing the keymap's own placement
+    def items:
+      for values(acc = []) (km in context_ref_all_nested(ctxt, #'keymap)):
+        def place = remove_from_ctxt(get_ctxt(km), #'art_id)
+        acc ++ embed_items(km).map(fun (e):
+                                     set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
+                   .filter(~keep: keep)
+    def chan_forms = context_ref_all_nested(ctxt, #'channel)
+    def manual_forms = context_ref_all_nested(ctxt, #'manual)
+    def vol_forms = context_ref_all_nested(ctxt, #'volume)
+    def mchans:
+      for values(mp = {}) (d in context_ref_all_nested(ctxt, #'manual_channel)):
+        mp ++ { args_of(d)[0].unwrap(): args_of(d)[1].unwrap() }
+    // the note's channel: surrounding `channel`, else surrounding `manual`, else 1
+    fun chan_of(e):
+      def chs = context_ref_surrounding(chan_forms, get_ctxt(e), #'channel)
+      def ms = context_ref_surrounding(manual_forms, get_ctxt(e), #'manual)
+      cond
+      | chs.length() > 0: first_arg(chs[0])
+      | ms.length() > 0:
+          def nm = first_arg(ms[0])
+          def ch = mchans.get(nm, #false)
+          when ! ch
+          | error("keyboard_player: no manual `" +& to_string(nm) +& "` in the organ's manual_channel map")
+          ch
+      | ~else: 1
+    fun velocity(e):
+      def vs = context_ref_surrounding(vol_forms, get_ctxt(e), #'volume)
+      if vs.length() > 0 | math.min(127, math.exact(math.round(first_arg(vs[0]) * 12))) | 100
+    fun key_of(e):
+      def k = context_ref(get_ctxt(e), #'kb_key)
+      k && kname(args_of(k)[0])
+    def keyed = items.filter(~keep: fun (e): key_of(e) && #true)
+    def key_names:
+      for values(acc = []) (e in keyed):
+        def k = key_of(e)
+        if acc.filter(~keep: fun (x): x == k).length() > 0 | acc | acc ++ [k]
+    def keys:
+      for List (k in key_names):
+        def here = keyed.filter(~keep: fun (e): key_of(e) == k)
+        def notes:
+          for List (n in here.filter(~keep: fun (e): head_of(e) == #'note || head_of(e) == #'midi)):
+            def num = if head_of(n) == #'note | note_num(n) | first_arg(n)
+            rl([num, chan_of(n), velocity(n)])
+        def fulls:
+          for List (f in here.filter(~keep: fun (e): head_of(e) == #'full_midi)
+                          .sort(fun (a, b): (expr_start(a) || 0) < (expr_start(b) || 0))):
+            def a = args_of(f)
+            rl([144 + (a[2].unwrap() - 1), a[0].unwrap(), a[1].unwrap()])
+        rl([k, rl(notes), rl(fulls)])
+    def ports = context_ref_all_nested(ctxt, #'out_port)
+    def port = if ports.length() > 0 | to_string(first_arg(ports[0])) | #false
+    def titles = context_ref_all_nested(ctxt, #'program_title) ++ context_ref_all_nested(ctxt, #'art_title)
+    def title = if titles.length() > 0 | to_string(first_arg(titles[0])) | "keyboard"
+    rl([#'keyboard, title, port, rl(keys)])
+
+  fun keyboard_data(ctxt): rkt.format("~s", keyboard_list(ctxt, fun (e): #true))
+
+  // the map of the keys bound by the `keep` items, as a readable string;
+  // #false if none
+  fun keymap_data_in(ctxt, keep):
+    def data = keyboard_list(ctxt, keep)
+    if rkt.#{null?}(rkt.#{list-ref}(data, 3))
+    | #false
+    | rkt.format("~s", data)
+
+  // a PNG of the keys bound by the `keep` items, under `dir`; #false if none
+  fun keymap_png(ctxt, keep, dir):
+    def data = keyboard_list(ctxt, keep)
+    if rkt.#{null?}(rkt.#{list-ref}(data, 3))
+    | #false
+    | kbd.#{keyboard-png}(data, dir)
+
+define_realizer keyboard_player:
+  fun (ctxt):
+    def s = Syntax.make(keyboard_data(ctxt), head_id_of(ctxt[0]))
+    'open_keyboard($s)'
+
+// the same map as a string, without opening the window (the realizer preview
+// realizes this and opens the window itself)
+define_realizer keymap_data:
+  fun (ctxt):
+    def s = Syntax.make(keyboard_data(ctxt), head_id_of(ctxt[0]))
+    '$s'
+
+// open the player window from a realized map (the string keyboard_player makes)
+fun open_keyboard(s :: String):
+  kbw.#{open-keyboard-string}(s)
