@@ -34,7 +34,7 @@
 import:
   programmart open
   tonart4/main open        // note, music, voice, volume, pan, unison, detune, divisions
-  tonart4/strudel open     // music -> timecats; strudel, strudel_suffix, patch
+  tonart4/private/strudel open     // music -> timecats; strudel, strudel_suffix, patch
   programmart/midimap as mm  // its meta exports (midimap_router_js, midimap_present) land at phase 1
   meta:
     lib("racket/base.rkt") as rkt

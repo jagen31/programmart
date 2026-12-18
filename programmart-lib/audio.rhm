@@ -26,7 +26,9 @@
 
 import:
   programmart open
-  tonart4/main open        // rs_render, tone, ...
+  tonart4/main open        // tone, ...
+  tonart4/rsound:
+    expose: rs_render
   programmart/keyboard as kb   // keymap_data_in: a section's `keys` item
   meta:
     lib("racket/base.rkt") as mrkt

@@ -29,7 +29,7 @@
 
 import:
   facade open
-  tonart4/main open        // note, midi, full_midi, embed_items, rewrite_in
+  tonart4/main open        // note, midi, full_midi, inner_of, rewrite_in
   lib("programmart/private/keyboard-window.rkt") as kbw
   meta:
     lib("racket/base.rkt") as rkt
@@ -62,7 +62,7 @@ define_mapping_rewriter rewrite_in_keymap over keymap:
   fun (stx, m):
     def place = remove_from_ctxt(get_ctxt(m), #'art_id)
     def items:
-      embed_items(m).map(fun (e):
+      inner_of(m).map(fun (e):
                            set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
     def [it, ...] = rewrite_in(items, body_of(stx))
     [set_ctxt('keymap: $it ; ...', get_ctxt(m))]
@@ -89,7 +89,7 @@ meta:
     def items:
       for values(acc = []) (km in context_ref_all_nested(ctxt, #'keymap)):
         def place = remove_from_ctxt(get_ctxt(km), #'art_id)
-        acc ++ embed_items(km).map(fun (e):
+        acc ++ inner_of(km).map(fun (e):
                                      set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
                    .filter(~keep: keep)
     def chan_forms = context_ref_all_nested(ctxt, #'channel)

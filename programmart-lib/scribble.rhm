@@ -24,7 +24,7 @@ import:
   tonart4/main open
   programmart/midimap as mm  // meta helpers to embed a midimap image
   programmart/keyboard as kb  // meta helper to draw a keymap
-  tonart4/lilypond open    // engrave, notes_to_staves, ...
+  tonart4/private/lilypond open    // engrave, notes_to_staves, ...
   lib("racket/base.rkt") as rkt
   lib("racket/system.rkt") as sys
   lib("racket/file.rkt") as rfile

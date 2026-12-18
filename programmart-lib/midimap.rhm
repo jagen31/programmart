@@ -27,7 +27,7 @@
 
 import:
   facade open
-  tonart4/main open        // full_midi, embed_items, rewrite_in
+  tonart4/main open        // full_midi, inner_of, rewrite_in
   pict as pf                           // Rhombus pict: values render in the REPL/preview
   draw                                 // draw.Font, for readable text sizes
   meta:
@@ -74,7 +74,7 @@ define_mapping_rewriter rewrite_in_midimap over midimap:
   fun (stx, m):
     def place = remove_from_ctxt(get_ctxt(m), #'art_id)
     def items:
-      embed_items(m).map(fun (e):
+      inner_of(m).map(fun (e):
                            set_ctxt(e, merge_coordinates(place, get_ctxt(e), current_ctxt())))
     def [it, ...] = rewrite_in(items, body_of(stx))
     [set_ctxt('midimap: $it ; ...', get_ctxt(m))]
