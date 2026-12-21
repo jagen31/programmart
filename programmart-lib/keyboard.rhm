@@ -30,7 +30,7 @@
 import:
   facade open
   tonart4/main open        // note, midi, full_midi, inner_of, rewrite_in
-  lib("programmart/private/keyboard-window.rkt") as kbw
+  lib("programmart/private/keyboard-open.rkt") as kbw
   meta:
     lib("racket/base.rkt") as rkt
     lib("programmart/private/keyboard-draw.rkt") as kbd   // keymap -> PNG (scribble)

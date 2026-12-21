@@ -8,10 +8,14 @@
 (require ffi/unsafe ffi/unsafe/define)
 (provide midi-out-open midi-out-send! midi-out-name midi-destination-names)
 
-(define coremidi (ffi-lib "/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI"))
-(define corefoundation (ffi-lib "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"))
-(define-ffi-definer defmidi coremidi)
-(define-ffi-definer defcf corefoundation)
+;; both #f on a system other than Mac OS, where there are no destinations
+(define coremidi
+  (ffi-lib "/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI" #:fail (lambda () #f)))
+(define corefoundation
+  (ffi-lib "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation" #:fail (lambda () #f)))
+(define available? (and coremidi corefoundation #t))
+(define-ffi-definer defmidi coremidi #:default-make-fail make-not-available)
+(define-ffi-definer defcf corefoundation #:default-make-fail make-not-available)
 
 (define _CFStringRef (_cpointer/null 'CFString))
 (define _MIDIObjectRef _uint32)
@@ -35,7 +39,10 @@
 
 ;; property keys are matched by string value (the exported constants read back
 ;; null through the dyld shared cache)
-(define prop-display-name (CFStringCreateWithCString #f "displayName" kCFStringEncodingUTF8))
+(define prop-display-name
+  (and available? (CFStringCreateWithCString #f "displayName" kCFStringEncodingUTF8)))
+
+(define (destination-count) (if available? (MIDIGetNumberOfDestinations) 0))
 
 (define (endpoint-name ref)
   (define-values (r s) (MIDIObjectGetStringProperty ref prop-display-name))
@@ -46,12 +53,12 @@
                 (bytes->string/utf-8 (subbytes buf 0 (or z 0)) #\?))))))
 
 (define (midi-destination-names)
-  (for/list ([i (in-range (MIDIGetNumberOfDestinations))])
+  (for/list ([i (in-range (destination-count))])
     (or (endpoint-name (MIDIGetDestination i)) "?")))
 
 ;; a destination whose name contains `want`; else an IAC bus; else the only one
 (define (find-destination want)
-  (define n (MIDIGetNumberOfDestinations))
+  (define n (destination-count))
   (define (match-name rx)
     (for/or ([i (in-range n)])
       (define ref (MIDIGetDestination i))
