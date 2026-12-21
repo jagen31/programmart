@@ -94,10 +94,8 @@ define_object slideshow      // slideshow  -- opt a section's images INTO a
                              // shown only in the printed program, skipped when
                              // performing)
 
-// (A hymnal -- mapping hymn numbers to titles and tunes -- belongs to a
-// data source outside this library, so `hymn_number_to_title` /
-// `hymn_number_to_score` are not defined here.  `hymn_number` is just the
-// vocabulary; write a rewriter against your own hymnal to resolve it.)
+// (`hymn_number` is only the vocabulary here; programmart/hymnal has the
+// table of hymns and the rewriters that look a number up in it.)
 
 // ---------------------------------------------------------------------
 // realizers
@@ -246,11 +244,3 @@ define_mapping_rewriter rewrite_in_program over art_program:
   fun (stx, ap):
     def rs = body_of(stx)
     [rebuild_art_program(ap, program_variants(ap).map(fun (cl): inject_into_variant(cl, rs)))]
-
-// The old process-shared "Enter registry" (register_enter / enter_thunk /
-// face_key / coord_key) lived here: it papered over the fact that entering a
-// face re-realized stashed source NAMES in a fresh module.  That is retired --
-// a face's program is now captured as self-contained source (gestalt's
-// coordinate-and-inner-aware nav_children) or reduced by coordinate in one
-// module (gestalt-preview's build-nav-wrapper / perform_face), so no name ever
-// crosses a module boundary and no registry is needed.

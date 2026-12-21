@@ -1,11 +1,7 @@
 #lang rhombus/and_meta
 
 // =====================================================================
-// programmart -- resources and the multi-realizer art_program.
-//
-//   art_program: name: prog; ...   an embedding holding one sub-program
-//                                   per realizer; `pick_program name`
-//                                   selects one and splices it
+// programmart -- resources.
 //
 //   resource_row name "title" "author": contents   a row of a resource
 //   resource name                                   reference a resource
@@ -25,10 +21,6 @@ export:
   meta:
     resources_of row_name row_title
     row_author row_contents lookup_row title_string
-
-// `art_program` (+ pick_program / rewrite_in_program and their helpers
-// splice_under / program_variants / program_pick / rebuild_art_program) now
-// live in the programmart standard lib (private/lib.rhm), imported open above.
 
 // ---------------------------------------------------------------------
 // resources
