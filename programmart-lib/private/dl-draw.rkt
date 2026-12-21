@@ -108,12 +108,13 @@
         (define col (or (->color (list-ref s 5)) fg black))
         (send mdc set-font f)
         (define-values (sw sh sa sd) (send mdc get-text-extent " "))
-        (define words (regexp-match* #px"\\S+" str))
-        (add-between
-         (for/list ([w (in-list words)])
-           (define-values (tw th ta td) (send mdc get-text-extent w))
-           (tok 'word w f col tw th #f))
-         (tok 'space " " f col sw sh #f))]
+        ;; a run of whitespace is one space, also at the edges of the span
+        (for/list ([w (in-list (regexp-match* #px"\\s+|\\S+" str))])
+          (cond
+            [(regexp-match? #px"^\\s" w) (tok 'space " " f col sw sh #f)]
+            [else
+             (define-values (tw th ta td) (send mdc get-text-extent w))
+             (tok 'word w f col tw th #f)]))]
        [(img imgb)
         (define raw (load-bitmap (cadr s)))
         (cond
@@ -146,7 +147,8 @@
     (case (tok-kind t)
       [(break) (flush!)]
       [(space)
-       (unless (null? cur)          ; no leading spaces
+       ;; no leading or repeated spaces
+       (unless (or (null? cur) (eq? 'space (tok-kind (car cur))))
          (set! cur (cons t cur)) (set! cur-w (+ cur-w (tok-w t))))]
       [else
        (when (and (pair? cur) (> (+ cur-w (tok-w t)) w))
