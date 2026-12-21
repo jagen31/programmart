@@ -1,0 +1,53 @@
+#lang rhombus/and_meta
+
+// Makes the pictures of programs with scores that are in the manual, in
+// pictures/.  Needs LilyPond.  Run it in this directory after changing one of
+// these programs, which are also in overview.scrbl and dance.scrbl.
+
+import:
+  tonart4 open
+  danceart open
+  programmart open
+  programmart/script open
+  programmart/scribble open
+  programmart/dance open
+  lib("racket/base.rkt") as rkt
+  lib("file/convertible.rkt") as conv
+
+define_art concert:
+  program_title "An Evening of Art"
+  ix__:
+    at [section welcome]:
+      art_title "Welcome"
+      script:
+        line Host "Good evening, and welcome."
+        stage_direction "the audience is seated"
+    at [section round]:
+      art_title "A Round"
+      script:
+        line Host "Please join in."
+      music:
+        tempo 90
+        consecutive [1, note c 0 4] [1, note d 0 4] [1, note e 0 4] [1, note c 0 4]
+
+define_art colors:
+  at [section welcome]: bg "goldenrod"
+  at [section round]: bg "lightblue"
+
+define_art dance:
+  at [section dance]:
+    art_title "A Dance"
+    consecutive [1, note c 0 4] [1, note e 0 4] [2, note g 0 4]
+    consecutive [1, arm_diagram 7.5 4.5] [1, arm_diagram 9 3] [2, arm_diagram 10.5 1.5]
+  arm_diagram_to_image
+
+fun save(pict, name):
+  def out = rkt.#{open-output-file}("pictures/" +& name, ~exists: #'replace)
+  rkt.#{write-bytes}(conv.#{convert}(pict, #'#{png-bytes}), out)
+  rkt.#{close-output-port}(out)
+
+save(realize program_png_pict:
+       concert
+       colors,
+     "concert.png")
+save(realize program_png_pict: dance, "dance.png")

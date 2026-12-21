@@ -1,8 +1,23 @@
 #lang info
+
 (define collection "programmart")
-(define version "0.0.1")
-;; danceart-lib: dance.rhm bridges arm_diagram poses to `image`s for the program.
-(define deps (list "base" "rhombus-lib" "facade-lib" "tonart4-lib" "danceart-lib" "htdp-lib" "draw-lib" "scribble-lib" "rhombus-pict-lib" "gui-lib"))
-(define build-deps '())
-(define pkg-desc "Programmart -- concert programs for facade (Art 4), in Rhombus")
-(define license '(MIT))
+
+(define version "0.1")
+
+(define deps
+  '("base"
+    "danceart-lib"
+    "draw-lib"
+    "facade-lib"
+    "gui-lib"
+    "htdp-lib"
+    "rhombus-draw-lib"
+    "rhombus-lib"
+    "rhombus-pict-lib"
+    "scribble-lib"
+    "tonart4-lib"))
+(define build-deps '("rackunit-lib"))
+
+(define pkg-desc "implementation (no documentation) part of \"programmart\" -- concert programs for facade, in Rhombus")
+
+(define license 'MIT)

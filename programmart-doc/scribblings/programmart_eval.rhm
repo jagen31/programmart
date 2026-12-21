@@ -1,0 +1,46 @@
+#lang rhombus/static
+
+import:
+  "picture-path.rkt" as pics
+  rhombus/scribble/manual:
+    expose:
+      make_rhombus_eval
+      examples
+      image
+
+export:
+  make_programmart_eval
+  picture
+
+// a printed program that has a score.  Making one needs LilyPond, which the
+// machine that builds the documentation may not have, so they are kept in
+// pictures/, made by pictures.rhm
+fun picture(name :: String):
+  image(pics.#{picture-path}(name), ~scale: 0.5)
+
+// an evaluator with the parts of programmart that the manual's examples use.
+// Realizing a program as a picture writes files to the current directory, so
+// the evaluator's is a temporary one.
+fun make_programmart_eval():
+  def ev = make_rhombus_eval(~lang: #'#{rhombus/and_meta})
+  @examples(
+    ~eval: ev
+    ~hidden:
+      import:
+        lib("racket/base.rkt") as rkt
+        lib("racket/file.rkt") as rfile
+      rkt.#{current-directory}(rfile.#{make-temporary-directory}())
+      import:
+        tonart4 open
+        programmart open
+        programmart/script open
+        programmart/song open
+        programmart/resources open
+        programmart/hymnal open
+        programmart/scribble open
+        programmart/audio open
+        programmart/strudel open
+        programmart/midimap open
+        programmart/keyboard open
+  )
+  ev
