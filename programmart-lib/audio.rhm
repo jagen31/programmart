@@ -40,10 +40,14 @@ export:
   music_chuck music_chuck_midi music_midi_events note_dumper
 
 meta:
+  // only what has a place in time can be played: the music on the keys of a
+  // `keymap` has none
+  fun is_timed(e): expr_interval(e) && #true
+  fun is_timed_message(e): (expr_interval(e) || expr_instant(e)) && #true
   // read nested: tones live inside `music` embeddings (see facade's
   // context_ref_all_nested), so descend to find them, like the engraver
   fun tones_in(ctxt, secs):
-    context_ref_all_nested(ctxt, #'tone).filter(~keep: fun (e): section_of(e, secs))
+    context_ref_all_nested(ctxt, #'tone).filter(~keep: fun (e): is_timed(e) && section_of(e, secs))
   fun scripts_in(ctxt, secs):
     context_ref_all(ctxt, #'script).filter(~keep: fun (e): section_of(e, secs))
   // the `music` embeddings in a section (each an ix__ item that may carry an
@@ -51,7 +55,7 @@ meta:
   fun musics_in(ctxt, secs):
     context_ref_all(ctxt, #'music).filter(~keep: fun (e): section_of(e, secs))
   fun tones_of(m):
-    context_ref_all_nested([m], #'tone)
+    context_ref_all_nested([m], #'tone).filter(~keep: is_timed)
   // slide images in a section, in slide order (their `index`)
   fun images_in(ctxt, secs):
     context_ref_all(ctxt, #'image)
@@ -247,8 +251,8 @@ meta:
           if e && e > m | e | m
         def src = cm.#{chuck-source}(mrkt.#{list}(), midi_vectors(midis, fulls, ctxt))
         ['PairList("midi", $(str(src)), $(lit(maxend * spu)))']
-      def sec_midis = context_ref_all_nested(ctxt, #'midi).filter(~keep: fun (e): section_of(e, secs))
-      def sec_fulls = context_ref_all_nested(ctxt, #'full_midi).filter(~keep: fun (e): section_of(e, secs))
+      def sec_midis = context_ref_all_nested(ctxt, #'midi).filter(~keep: fun (e): is_timed(e) && section_of(e, secs))
+      def sec_fulls = context_ref_all_nested(ctxt, #'full_midi).filter(~keep: fun (e): is_timed_message(e) && section_of(e, secs))
       def midi_chunks = if sec_midis.length() + sec_fulls.length() > 0 | [[[big], midi_event(sec_midis, sec_fulls)]] | []
       def slide_chunks = if slide_evs.length() > 0 | [[[big], slide_evs]] | []
       def all_chunks = script_chunks ++ slide_chunks ++ music_chunks ++ midi_chunks
@@ -308,7 +312,7 @@ meta:
     | SPU
   fun chuck_tone_events(ctxt):
     def spu = spu_of(ctxt)
-    def tones = context_ref_all_nested(ctxt, #'tone)
+    def tones = context_ref_all_nested(ctxt, #'tone).filter(~keep: is_timed)
     mrkt.#{list}(& (for List (t in tones):
                       def freq = args_of(t)[0].unwrap()
                       def start = expr_start(t)
@@ -364,8 +368,8 @@ meta:
                            a[2].unwrap(), a[1].unwrap(), vname)
     mrkt.#{list}(& (from_midi ++ from_full))
   fun chuck_midi_events(ctxt):
-    midi_vectors(context_ref_all_nested(ctxt, #'midi),
-                 context_ref_all_nested(ctxt, #'full_midi), ctxt)
+    midi_vectors(context_ref_all_nested(ctxt, #'midi).filter(~keep: is_timed),
+                 context_ref_all_nested(ctxt, #'full_midi).filter(~keep: is_timed_message), ctxt)
 
 // note_dumper: after any generative rewriters have run, print every `note` in
 // scope as one `start end letter accidental octave` line (rationals like 1/2 are
