@@ -9,12 +9,12 @@
 ;; hydra header (glsl scroll math) is emitted once, verbatim, from `hydra-header`.
 ;;
 ;; A FRAME is (list start dur l r facing-symbol) in beats.  `make-dancer` is
-;; danceart's figure.
+;; tanzart's figure.
 
 (require racket/list racket/match racket/string racket/format racket/math
          racket/file
          (prefix-in im: 2htdp/image)
-         (only-in (lib "danceart/private/dance-draw.rkt") make-dancer)
+         (only-in (lib "tanzart/private/dance-draw.rkt") make-dancer)
          (only-in racket/class send)
          (only-in "dl-draw.rkt" ->color))
 

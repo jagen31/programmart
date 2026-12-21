@@ -3,7 +3,7 @@
 // dance poses become images that a score can show
 
 import:
-  danceart open
+  tanzart open
   programmart open
   programmart/dance open
   lib("racket/base.rkt") as rkt

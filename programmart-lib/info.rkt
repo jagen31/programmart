@@ -6,7 +6,7 @@
 
 (define deps
   '("base"
-    "danceart-lib"
+    "tanzart-lib"
     "draw-lib"
     "facade-lib"
     "gui-lib"

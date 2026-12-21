@@ -1,11 +1,11 @@
 #lang rhombus/and_meta
 
 // =====================================================================
-// programmart/dance -- bridge danceart poses onto the concert program.
+// programmart/dance -- bridge tanzart poses onto the concert program.
 //
 // The Scribble realizer (and `program_png_pict`) render `image` objects, never
 // `arm_diagram` directly.  `arm_diagram_to_image` renders each `arm_diagram`
-// pose to a PNG (via danceart's `render_dancer`) and replaces it with an
+// pose to a PNG (via tanzart's `render_dancer`) and replaces it with an
 // `image` carrying the pose's coordinates -- so the dancer figures hang over
 // the staves in the engraved program, exactly as the old concert did.
 //
@@ -16,7 +16,7 @@
 // =====================================================================
 
 import:
-  danceart open                       // arm_diagram, facing, render_dancer (meta)
+  tanzart open                       // arm_diagram, facing, render_dancer (meta)
   tonart4/lilypond open    // the `image` object the renderer reads
   meta:
     lib("racket/base.rkt") as mrkt
@@ -28,7 +28,7 @@ define_mapping_rewriter arm_diagram_to_image over arm_diagram:
   fun (stx, ap):
     // EPS, not PNG: the engraver embeds it with \epsfile, which keeps the
     // figure's transparency and colours (lilypond silently drops transparent
-    // PNGs).  PNG is danceart's HTML format.
+    // PNGs).  PNG is tanzart's HTML format.
     def rel = render_dancer(ap, "dance-figures", "eps")
     if rel
     | (block:

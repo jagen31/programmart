@@ -7,7 +7,7 @@
       rhombus open
       tonart4 open
       tonart4/strudel open
-      danceart open
+      tanzart open
       programmart open
       programmart/script open
       programmart/midimap open

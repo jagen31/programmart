@@ -7,7 +7,7 @@
 (define deps
   '("base"))
 (define build-deps
-  '("danceart-lib"
+  '("tanzart-lib"
     "facade-doc"
     "facade-lib"
     "pict-lib"

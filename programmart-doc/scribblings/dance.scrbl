@@ -6,7 +6,7 @@
     meta_label:
       rhombus open
       tonart4 open
-      danceart open
+      tanzart open
       programmart open
       programmart/scribble open
       programmart/dance open)
@@ -16,7 +16,7 @@
 @docmodule(programmart/dance)
 
 Dances are written with the
-@hyperlink("https://github.com/jagen31/here-come-the-dudes"){danceart}
+@hyperlink("https://github.com/jagen31/here-come-the-dudes"){tanzart}
 library, where
 @rhombus(arm_diagram, ~at facade/af) is a pose. Its two arguments are the
 positions of the left and right arms, as hours on a clock, and the

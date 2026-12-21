@@ -6,7 +6,7 @@
 
 import:
   tonart4 open
-  danceart open
+  tanzart open
   programmart open
   programmart/script open
   programmart/scribble open
