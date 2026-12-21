@@ -18,6 +18,6 @@
     "tonart4-lib"))
 (define build-deps '("rackunit-lib"))
 
-(define pkg-desc "implementation (no documentation) part of \"programmart\" -- concert programs for facade, in Rhombus")
+(define pkg-desc "implementation (no documentation) part of \"programmart\" -- concert programs for facade, in Rhombus (experimental)")
 
 (define license 'MIT)

@@ -12,6 +12,6 @@
 (define implies '("programmart-lib"
                   "programmart-doc"))
 
-(define pkg-desc "Concert programs for facade, in Rhombus -- the metapackage")
+(define pkg-desc "Concert programs for facade, in Rhombus (experimental) -- the metapackage")
 
 (define license 'MIT)

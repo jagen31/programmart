@@ -1,5 +1,8 @@
 # programmart
 
+**Experimental:** any part of the interface may change or be removed,
+without an attempt at compatibility.
+
 A language for concert programs in Rhombus, built with
 [facade](https://github.com/jagen31/facade).
 
@@ -38,7 +41,7 @@ Sending MIDI messages directly from Racket works only on Mac OS.
 
 ## Documentation
 
-The manual, *Programmart: Concert Programs in Rhombus*, is at
+The manual, *Programmart: Concert Programs in Rhombus (Experimental)*, is at
 <https://docs.racket-lang.org/programmart/>. To read it locally, install
 the package and run `raco docs programmart`.
 

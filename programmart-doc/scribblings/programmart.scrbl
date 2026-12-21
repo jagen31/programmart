@@ -8,9 +8,13 @@
 @(def facade_doc = ModulePath 'lib("facade/scribblings/facade.scrbl")')
 @(def tonart_doc = ModulePath 'lib("tonart4/scribblings/tonart4.scrbl")')
 
-@title(~category: #'#{other-library}){Programmart: Concert Programs in Rhombus}
+@title(~category: #'#{other-library}){Programmart: Concert Programs in Rhombus (Experimental)}
 
 @docmodule(programmart)
+
+@bold{This library is experimental.} Any part of its interface may change
+or be removed in a later version, without an attempt at compatibility.
+This manual describes version 0.1.
 
 The @rhombusmodname(programmart) library is a language for concert
 programs, built with @rhombusmodname(facade). A concert is a program of
@@ -28,9 +32,6 @@ provides everything from @rhombusmodname(facade).
 Making an image of a score requires
 @hyperlink("https://lilypond.org"){LilyPond}. The parts of the library
 that send MIDI messages directly from Racket work only on Mac OS.
-
-This manual describes version 0.1 of @rhombusmodname(programmart). Its
-interface may change in later versions.
 
 @table_of_contents()
 

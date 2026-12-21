@@ -28,6 +28,6 @@
 (define compile-omit-paths '("scribblings/pictures.rhm"))
 (define test-omit-paths '("scribblings/pictures.rhm"))
 
-(define pkg-desc "documentation part of \"programmart\" -- concert programs for facade, in Rhombus")
+(define pkg-desc "documentation part of \"programmart\" -- concert programs for facade, in Rhombus (experimental)")
 
 (define license 'MIT)
