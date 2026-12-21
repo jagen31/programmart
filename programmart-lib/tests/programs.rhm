@@ -1,0 +1,86 @@
+#lang rhombus/and_meta
+
+// sections and the forms in them, the text and HTML realizers, art_program
+
+import:
+  programmart open
+  lib("racket/base.rkt") as rkt
+
+define_object note
+
+fun has(source, text):
+  rkt.#{regexp-match?}(rkt.#{regexp}(rkt.#{regexp-quote}(text)), source)
+
+define_art service:
+  program_title "PL Songbook"
+  at [section prelude]:
+    art_title "Prelude"
+    hymn_number 3
+  at [section opening]:
+    art_title "Opening Song"
+    hymn_number 8
+    hymn_number 9
+
+check:
+  realize program_text: service
+  ~is "PL Songbook"
+        +& "\nprelude: Prelude  (hymns 3)"
+        +& "\nopening: Opening Song  (hymns 8, 9)"
+
+// colors written separately land on the sections they name
+def html:
+  realize program_html:
+    service
+    at [section prelude]:
+      bg "goldenrod"
+      fg "white"
+check:
+  has(html, "<h1>PL Songbook</h1>") ~is #true
+  has(html, "background: goldenrod; color: white;") ~is #true
+  has(html, "background: transparent;") ~is #true
+  has(html, "<li>Hymn 8</li><li>Hymn 9</li>") ~is #true
+
+// nested sections make a path
+check:
+  realize program_text:
+    at [section act]:
+      at [section scene]:
+        art_title "A Garden"
+  ~is "\nact.scene: A Garden"
+
+// pick_program replaces an art_program with one of its variants, which takes
+// the art_program's coordinates
+define_art both:
+  at [name place]:
+    art_program:
+      print: note c
+      perform:
+        note d
+        note e
+check:
+  realize dump:
+    both
+    pick_program print
+  ~is "note c   @ name place"
+check:
+  realize dump:
+    both
+    pick_program perform
+  ~is "note d   @ name place\nnote e   @ name place"
+// a variant that is not there leaves nothing
+check:
+  realize dump:
+    both
+    pick_program sing
+  ~is ""
+
+// rewriters added by rewrite_in_program run when a variant is picked
+define_mapping_rewriter louder over note:
+  fun (form, n): [n, n]
+check:
+  realize dump:
+    both
+    rewrite_in_program:
+      louder
+    pick_program print
+  ~is "note c   @ name place\nnote c   @ name place"

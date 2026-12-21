@@ -1,0 +1,64 @@
+#lang rhombus/and_meta
+
+// timelines and ChucK programs
+
+import:
+  tonart4 open
+  programmart open
+  programmart/script open
+  programmart/audio open
+  programmart/keyboard open
+  lib("racket/base.rkt") as rkt
+
+fun has(source, text):
+  rkt.#{regexp-match?}(rkt.#{regexp}(rkt.#{regexp-quote}(text)), source)
+
+define_art show:
+  at [section one]:
+    art_title "One"
+    ix__:
+      script:
+        line Host "Welcome."
+        stage_direction "a bell"
+      music:
+        tempo 60
+        at [interval 0 2]: note a 0 4
+      script:
+        line Host "Goodbye."
+  rewrite_nested: note_to_tone
+
+fun kinds(timeline):
+  for List (event in timeline): event.first
+
+def performed = realize program_performer: show
+check:
+  kinds(performed) ~is ["mark", "speak", "direct", "music", "speak"]
+  performed.first ~is PairList["mark", "One"]
+  performed.rest.first ~is PairList["speak", "HOST", "Welcome."]
+// a tempo of 60 makes a quarter note a second
+check:
+  (performed.rest.rest.rest.first).rest.rest.first ~is 2.0
+
+def chucked = realize program_chuck: show
+check:
+  has((chucked.rest.rest.rest.first).rest.first, "_tone(440.0, 0.1, 0::second, 2.0::second)") ~is #true
+
+// the music on the keys of a keymap has no time to be played at
+define_art with_keys:
+  at [section one]:
+    keymap:
+      at [kb_key "a"]: note c 0 4
+      at [kb_key "s"]: full_midi 9 127 8
+    music:
+      at [interval 0 1]: note c 0 4
+def keys_timeline:
+  realize program_chuck:
+    with_keys
+    rewrite_in_music: note_to_tone
+def keys_midi:
+  realize music_chuck_midi:
+    with_keys
+    rewrite_nested: note_to_midi
+check:
+  kinds(keys_timeline) ~is ["mark", "keys", "music"]
+  has(keys_midi, "_mnote(60, 1, 100") ~is #true

@@ -1,0 +1,63 @@
+#lang rhombus/and_meta
+
+// resources and hymns: rows of a table, and references to them
+
+import:
+  programmart open
+  programmart/resources open
+  programmart/hymnal open
+
+define_object note
+
+define_art library:
+  resource_row theme "Main Theme" "A. Composer":
+    at [interval 0 1]: note c
+  resource_row finale "Finale" "":
+    note e
+
+check:
+  realize dump:
+    library
+    at [section one]: resource theme
+    at [section two]: resource finale
+    resource_to_title
+    drop_resource_rows
+  ~is "text \"A. Composer — Main Theme\"   @ section one"
+        +& "\ntext \"Finale\"   @ section two"
+
+check:
+  realize dump:
+    library
+    at [section one]: resource theme
+    resource_to_contents
+    drop_resource_rows
+  ~is "text \"A. Composer — Main Theme\"   @ section one"
+        +& "\nprogram_rule   @ section one"
+        +& "\nnote c   @ interval 0 1, section one"
+
+define_art hymnal:
+  hymn_row 2 "Come and hear" "NETTLETON":
+    at [interval 0 1]: note f
+
+check:
+  realize dump:
+    hymnal
+    at [section one]: hymn_number 2
+    hymn_number_to_title
+    drop_hymn_rows
+  ~is "text \"Come and hear\"   @ section one"
+check:
+  realize dump:
+    hymnal
+    at [section one]: hymn_number 2
+    hymn_number_to_score
+    drop_hymn_rows
+  ~is "note f   @ interval 0 1, section one"
+// a number that is not in the hymnal
+check:
+  realize dump:
+    hymnal
+    hymn_number 5
+    hymn_number_to_title
+    drop_hymn_rows
+  ~is ""

@@ -1,0 +1,51 @@
+#lang rhombus/and_meta
+
+// the Scribble realizer, on programs without a score (which needs LilyPond)
+
+import:
+  programmart open
+  programmart/script open
+  programmart/song open
+  programmart/scribble open
+  lib("racket/base.rkt") as rkt
+
+fun has(source, text):
+  rkt.#{regexp-match?}(rkt.#{regexp}(rkt.#{regexp-quote}(text)), source)
+
+def source:
+  realize program_scribbler:
+    program_title "An Evening"
+    at [section one]:
+      art_title "Opening"
+      script:
+        line Host "Mail @host {now}."
+        stage_direction "the audience rises"
+    at [section two]:
+      art_title "Song"
+      song:
+        verse "first"
+        refrain "again"
+    // no content, so no block
+    at [section three]:
+      art_title "Nothing"
+    at [section one]: bg "goldenrod"
+    at [section two]: fg "white"
+check:
+  has(source, "@title{An Evening}") ~is #true
+  has(source, "@bgsection[\"goldenrod\" \"Opening\"]{") ~is #true
+  has(source, "@bgsection[\"transparent\" \"Song\" #:fg \"white\"]{") ~is #true
+  has(source, "@para{@bold{HOST.} Mail @\"@\"host @\"{\"now@\"}\".}") ~is #true
+  has(source, "@para{@italic{the audience rises}}") ~is #true
+  has(source, "@italic{again}") ~is #true
+  has(source, "Nothing") ~is #false
+
+// indexed forms are shown in order
+def ordered:
+  realize program_scribbler:
+    at [section one]:
+      at [index 1]:
+        script: line Host "second"
+      at [index 0]:
+        script: line Host "first"
+check:
+  rkt.#{regexp-match?}(rkt.#{regexp}("first.*second"), ordered) ~is #true

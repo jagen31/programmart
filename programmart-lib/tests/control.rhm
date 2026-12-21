@@ -1,0 +1,41 @@
+#lang rhombus/and_meta
+
+// midimap and keymap
+
+import:
+  tonart4 open
+  programmart open
+  programmart/midimap open
+  programmart/keyboard open
+  lib("racket/base.rkt") as rkt
+
+fun has(source, text):
+  rkt.#{regexp-match?}(rkt.#{regexp}(rkt.#{regexp-quote}(text)), source)
+
+define_object loud
+define_mapping_rewriter loud_to_midi over loud:
+  fun (form, l): [set_ctxt('full_midi 9 127 8', get_ctxt(l))]
+
+define_art buttons:
+  out_port "Organ"
+  midimap:
+    at [input 1 0]: loud
+    at [input 1 1]: full_midi 10 127 8
+  rewrite_in_midimap: loud_to_midi
+
+def router = realize midi_router: buttons
+check:
+  has(router, "'1:0': [[151, 9, 127]]") ~is #true
+  has(router, "'1:1': [[151, 10, 127]]") ~is #true
+  has(router, "WebMidi.getOutputByName('Organ')") ~is #true
+
+check:
+  realize keymap_data:
+    program_title "Keys"
+    manual_channel Sw 3
+    keymap:
+      manual Sw
+      at [kb_key "a"]: note c 0 4
+      at [kb_key "1"]: loud
+    rewrite_in_keymap: loud_to_midi
+  ~is "(keyboard \"Keys\" #false ((\"a\" ((60 3 100)) ()) (\"1\" () ((151 9 127)))))"

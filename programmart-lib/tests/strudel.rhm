@@ -1,0 +1,42 @@
+#lang rhombus/and_meta
+
+// programs as Strudel code
+
+import:
+  tonart4 open
+  programmart open
+  programmart/strudel open
+  lib("racket/base.rkt") as rkt
+
+fun has(source, text):
+  rkt.#{regexp-match?}(rkt.#{regexp}(rkt.#{regexp-quote}(text)), source)
+
+define_art show:
+  at [section one]:
+    art_title "One"
+    tempo 90
+    music:
+      at [interval 0 1, voice a]: note c 1 4
+      at [interval 1 3, voice b]: note d 0 3
+  at [section two]:
+    strudel "s(\"bd*2\")"
+
+def source = realize program_strudeler: show
+check:
+  has(source, "const one_a = stack(\n  timecat([1, note(\"c#4\").s(\"square\")], [2, silence])).slow(3);") ~is #true
+  has(source, "const two_x0 = (s(\"bd*2\")).ribbon(0, 1);") ~is #true
+  has(source, "const one_scene = () => {") ~is #true
+  has(source, "  setcpm(90);") ~is #true
+  has(source, "_pieceTitle('One', 'white');") ~is #true
+  has(source, "$: one_g ? stack(one_a, one_b).mul(gain(one_g)) : silence") ~is #true
+  // the first section starts on
+  has(source, "\none_scene();\n// two_scene();") ~is #true
+  has(source, "_seqLoop") ~is #false
+
+def sequence:
+  realize program_strudeler:
+    show
+    strudel_sequence 8 3
+check:
+  has(sequence, "3 plays each") ~is #true
+  has(sequence, "\n// one_scene();\n// two_scene();") ~is #true
