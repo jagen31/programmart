@@ -37,9 +37,8 @@
 ;; `/img/foo.png`.  The realizer writes strips into the composition's
 ;; `strudel-figures/` and emits them by that `/img/` URL; `publish-strip!`
 ;; copies a rendered strip into public/img/ so the URL actually resolves --
-;; no manual copy (the old symptom: a 404 and a broken-image dance).  The
-;; destination is $STRUDEL_PUBLIC_IMG if set, else ~/git/strudel/website/
-;; public/img (the install the old realizer assumed).
+;; no manual copy.  The destination is $STRUDEL_PUBLIC_IMG if set, else
+;; ~/git/strudel/website/public/img if there is a Strudel checkout there.
 (define (strudel-public-img-dir)
   (define env (getenv "STRUDEL_PUBLIC_IMG"))
   (if (and env (not (string=? env "")))
@@ -54,6 +53,10 @@
   (with-handlers ([(lambda (_) #t) (lambda (_) #f)])
     (and (file-exists? disk-path)
          (let ([dir (strudel-public-img-dir)])
+           ;; only into a Strudel that is already there: don't create one
+           (define-values (parent _dir-name _dir-dir?) (split-path (path->complete-path dir)))
+           (unless (directory-exists? parent)
+             (error 'publish-strip! "no Strudel at ~a" dir))
            (make-directory* dir)
            (let-values ([(_base name _dir?) (split-path disk-path)])
              (define dest (build-path dir name))
